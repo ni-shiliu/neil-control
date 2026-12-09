@@ -13,11 +13,16 @@ Agent 可以在 macOS 上用酷狗或 Spotify 搜歌、选曲、播放、暂停�
 
 ### 安装
 
-使用 Node.js 22.20 或以上版本运行以下命令，并在提示中选择 Claude Code、Codex 或其他要安装到的 Agent。`-g` 让技能在本机的各个项目中可用。 [skills CLI 安装说明](https://github.com/vercel-labs/skills#install-a-skill)
+可以在 skills.sh 查看技能详情和安装命令。 [music-control · skills.sh](https://www.skills.sh/ni-shiliu/neil-control/music-control)
+
+使用 Node.js 22.20 或以上版本运行以下命令。
 
 ```bash
-npx skills add ni-shiliu/neil-control --skill music-control -g
+npx skills add https://github.com/ni-shiliu/neil-control --skill music-control
 ```
+
+- **安装范围**选 `Project` 时，技能供当前项目使用。选 `Global` 或在命令末尾加 `-g` 时，技能供本机各个项目使用。
+- **选择 Agent** 时，Codex 已包含在 `Universal (.agents/skills)` 分组中。如果也要在 Claude Code 使用，请在 `Additional agents` 中勾选 `Claude Code`。安装器自动选择 Agent 时，可在安装摘要里确认目标和路径。 [skills CLI 安装说明](https://github.com/vercel-labs/skills#install-a-skill)
 
 ### 运行要求
 
