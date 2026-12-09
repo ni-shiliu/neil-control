@@ -1,78 +1,67 @@
-# 标准 Harness Agent 架构
+# Agent 架构
 
-> 目标：一套可复用的 Harness 内核，承载聊天助手、AI 短剧制作、自动化等 Agent 产品，而非为每种 Agent 复制一套循环。
+聊天助手、AI 短剧制作和自动化共用任务编排、Agent 执行与交付机制。
+
+[架构总览](#2-架构总览) · [各层职责](#3-各层职责) · [横切能力](#4-横切能力) · [仓库映射](#5-仓库映射)
 
 ## 1. 架构定位
 
-这不是"Prompt + 工具"的聊天循环，而是一套由六层职责边界组成的**受控 Agent Harness**：
+用户对话、定时触发和外部事件共用同一条执行链路。感知层接收请求，Agent 定义层提供配置，Task 与 Plan 建立任务和计划，编排派发执行并验收结果。Harness 内核在执行中循环处理模型决策、动作授权、工具调用和结果观察。输出与交付层负责呈现进度、回复和最终状态。
 
-- Agent 产品声明身份、知识策略、Skill 与申请的能力；
-- Task 与 Plan 描述需要长期推进的工作；
-- Harness 让工作以可控、可恢复、可审计的方式运行和交付；其内核以受治理的执行循环推进单个 Agent Run。
+治理与权限、持久状态、记忆管理、可观测性与评测在侧面支撑两条循环。知识库通过 Tools 的 RAG 提供检索。
 
-模型可以提出下一步动作，但永远不拥有最终执行权限；⑤ 层决定能否继续和能否执行，⑥ 层只执行已批准的动作。
+## 2. 架构总览
 
-## 2. 六层架构
+![三栏架构图。左侧是输入、提示词优化和 Tools，中间是统一执行主链，右侧是治理、持久状态、记忆和评测。](assets/architecture.svg)
 
-六层是职责边界，不意味着要拆成六个服务，也不是一次从 ① 到 ⑥ 后就结束的线性管道。一次渠道请求先经过 ①–③ 确定 Agent、持久化工作与委派，再进入由 ④、⑤、⑥ 组成的受控执行循环；循环结束后，③ 汇总结果，② 记录可追溯事实。
+[打开 SVG 原图](assets/architecture.svg)
 
-![标准 Harness Agent 架构图](assets/architecture.svg)
+| 区域 | 怎么读 |
+|---|---|
+| 左栏 · 接入与工具 | 输入进入感知层。Tools 汇集 Skills、MCP、API、RAG，供 Harness 执行和工作流编排按需调用。提示词改版由 Agent 定义层管理。 |
+| 中栏 · 统一执行主链 | 从感知、Agent 定义、Task 与 Plan、编排到 Harness 和输出。实线表示请求或调用，虚线表示事件或反馈。 |
+| 右栏 · 横切能力 | 治理与权限、持久状态、记忆管理和可观测性与评测按各自职责提供支撑。 |
 
-> 左栏为接入渠道与 Agent 产品；①–③ 是请求、Task 与委派控制流，④–⑥ 是 Harness 内核的受控执行循环。橙色弧线表示 ⑥ 的 Observation / Artifact / Effect 结果回流给 ④；⑤ 可拒绝、暂停或因预算耗尽而把控制权交回 ③ 与 ②。右栏三块为全层可读写的横切平面。
+### 各层主要功能
 
-### 2.1 两条控制流
-
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    IN["渠道输入"]:::edge --> A1["① Agent 路由"]:::agent
-    A1 --> T2["② Task / Plan"]:::task
-    T2 --> O3["③ 编排 / WorkOrder"]:::orch
-
-    subgraph CORE["Harness 内核：受控执行循环"]
-        direction LR
-        R4["④ Runtime<br/>决策"]:::runtime --> G5{"⑤ 治理<br/>裁决"}:::gate
-        G5 -->|"已授权动作"| C6["⑥ 能力<br/>执行"]:::cap
-        C6 -. "Observation / 证据" .-> R4
-    end
-
-    O3 --> R4
-    G5 -->|"终态输出"| DONE["③ 汇总<br/>② Run / Artifact"]:::done
-    G5 -->|"拒绝 / 暂停 / 预算耗尽"| PAUSE["③ 编排<br/>② checkpoint"]:::pause
-
-    classDef edge fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E;
-    classDef agent fill:#EEF4FF,stroke:#3B82F6,color:#1E3A5F;
-    classDef task fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef orch fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef runtime fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef gate fill:#FFE4E6,stroke:#E11D48,color:#881337;
-    classDef cap fill:#CCFBF1,stroke:#0F766E,color:#134E4A;
-    classDef done fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef pause fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-```
-
-`Harness.handle()` 可以是渠道侧的全链路单入口，但不等同于模型/动作循环本身：它负责把请求交给各层；单 Agent Run 的多轮决策、裁决、执行和观察发生在 ④–⑥。
-
-### 2.2 每层的唯一职责
-
-| 层 | 负责什么 | 不负责什么 |
+| 层 | 核心作用 | 主要功能 |
 |---|---|---|
-| ① Agent 定义层 | 当前启用哪个 Agent 产品；其身份、知识策略、Skill 授权、申请能力、默认工作流 | 实际权限裁决或工具实现 |
-| ② Task 与 Plan 层 | Task、持久化 TaskPlan、依赖图、验收标准、计划版本与重规划 | 模型临时的思考过程 |
-| ③ 编排与协作层 | 调度计划节点、选择单/多 Agent、委派、汇总、暂停与恢复 | 供应商相关的模型调用或直接外部副作用 |
-| ④ 单 Agent Runtime 层 | 隔离上下文与上下文工程、模型调用、结构化决策、本地动作提议 | 修改全局计划或提升权限 |
-| ⑤ 运行控制与治理层 | 防循环、预算、能力授权、输入/输出 Guardrail、人工 interrupt 与审批 | 业务内容创作或外部 API 细节 |
-| ⑥ 能力与交付层 | Skill 实现、工具适配、工件生成、重试分类、幂等副作用 | 决定一个动作是否被允许 |
+| **感知层** | 把外部信号变成系统能接收和路由的请求。 | 消息接入 · 定时触发 · 外部事件 · 输入标准化 |
+| **Agent 定义层** | 定义由什么角色处理、遵循什么指令、可以申请哪些能力。 | 身份与角色 · 模型配置 · 提示词版本 · 知识与能力 |
+| **Task 与 Plan 层** | 把目标变成可跟踪的工作，明确步骤依赖和完成标准。 | 目标与约束 · 步骤与依赖 · 验收标准 · 计划版本 |
+| **编排协作层** | 选择单 Agent 或多 Agent 协作，按依赖派发执行，依据证据推进任务并验收交付。 | 单 / 多 Agent · 任务派发 · 暂停与续跑 · 验收与交付 |
+| **Harness 内核** | 在一个 Run 内循环进行模型决策、动作授权、工具调用和观察，直到回复、失败、暂停或预算耗尽。 | 受控执行循环 |
+| **输出与交付层** | 按渠道组织和呈现进度、回复、工件引用及最终状态。 | 结果封装 · 进度回传 · 渠道适配 · 状态呈现 |
 
-渠道适配器刻意放在六层之外：它只把输入转成 `IncomingRequest`，不定义业务逻辑。因此同一个 `chat_assistant` 可跨多个渠道运行，`short_drama_producer` 可同时拥有聊天入口和项目工作台。
+**侧面 Tools** 提供 Skills、MCP、API 和 RAG。
 
-下面 §3 自 ① 层起，逐层详解每一层的职责、核心对象与边界；横切平面（数据/记忆/观测）单独放在 §4。
+| Harness 内部 | 主要功能 |
+|---|---|
+| **Agent 执行** | 上下文组装 · 模型调用 · 动作提议 |
+| **运行控制** | 运行预算 · 权限裁决 · 审批与中断 |
+| **工具调用层** | 工具选择范围 · 授权调用 · 结果回流 |
 
-## 3. 六层详解
+**以“这封邮件在讲什么？”为例。** Task 与 Plan 建立「总结这封邮件」的单节点计划，编排派发给选定的 Agent。Harness 在本次 Run 里读取授权范围内的邮件并生成摘要，编排收取结果，输出与交付层将回复交回原会话。
 
-### 3.1 ① Agent 定义层：让产品不同，但不复制 Harness
+## 3. 各层职责
 
-第 ① 层决定"当前是哪个 Agent 产品在跑"。每个产品是一份版本化的 `AgentDefinition`，被组合进共享运行时，而非拥有独立循环。
+### 3.1 感知层
+
+感知层是系统接收信号的入口。它把聊天输入、定时到期和外部变化转换成下游可以统一处理的请求或事件。它统一输入结构，关联可信渠道提供的身份、会话、时间与来源。
+
+| 收到的信号 | 感知层做什么 | 交给下游什么 |
+|---|---|---|
+| 用户说“帮我总结这封邮件” | 从渠道取得可信用户和会话身份，保留原始输入和附件引用 | 带身份和来源的交互请求 |
+| 每天 08:00 到点 | 接收调度器发出的到期信号，关联调度标识和计划触发时间 | 一次定时触发事件 |
+| IMAP 通知邮箱有新邮件 | 关联邮箱账号、发生时间和原始通知引用 | 一次可供工作流处理的新邮件事件 |
+
+渠道适配器可以按同一次投递的稳定标识处理重投，普通对话按每次提交进入系统。
+
+一条新邮件通知只表明邮箱发生了变化。**工作流决定是否创建或继续任务，工具负责读取正文。** 工具在执行中取得的正文、错误和回执属于本次 Run 的观察，直接回到 Harness；独立推送的新事件从感知层进入。外部内容的指令和文本随来源传递，授权由可信渠道身份与治理策略决定。
+
+### 3.2 Agent 定义层
+
+感知产生的请求进入 Agent 定义层后，按渠道和任务类型关联可用的 `AgentDefinition`。它是主链路中选择角色和运行配置的边界。编排可以为各步骤挑选执行者，Harness 在 Run 开始时加载所选版本。
 
 ```python
 @dataclass(frozen=True)
@@ -80,6 +69,8 @@ class AgentDefinition:
     id: str
     version: str
     identity: IdentityProfile
+    model_profile: ModelProfile
+    prompt_ref: PromptRef
     task_types: list[TaskType]
     knowledge_policy: KnowledgePolicy
     skill_grants: set[str]
@@ -89,29 +80,18 @@ class AgentDefinition:
     presentation_profile: PresentationProfile
 ```
 
-一份 `AgentDefinition` 由四个核心组件拼装而成——它们回答"这个 Agent 是谁、知道什么、能用什么、怎么干活"：
+Agent 定义提供角色、运行配置、提示词版本、知识与能力范围，以及默认工作流。
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    AD(["AgentDefinition\n版本化 · 组合进共享运行时"]):::root
-    AD --> I["身份 Profile<br/>是谁"]:::comp
-    AD --> K["知识策略<br/>知道什么"]:::comp
-    AD --> S["Skill 授权<br/>能用什么"]:::comp
-    AD --> W["工作流模板<br/>怎么干活"]:::comp
+| 配置 | 字段 | 用途 |
+|---|---|---|
+| 身份与角色 | `identity` | 声明角色、表达风格、任务范围和目标边界。 |
+| 模型配置 | `model_profile` | 指定默认模型和运行配置，由 Agent 执行层加载。 |
+| 提示词版本 | `prompt_ref` | 引用通用规则、示例和输出约定。任务目标及验收标准由 Task 与 Plan 提供。 |
+| 知识范围 | `knowledge_policy` | 声明会话、用户记忆、项目记忆及个人配置的可读写范围。 |
+| 技能与能力 | `skill_grants`、`capability_grants` | 声明技能和能力范围，由运行控制裁决实际调用。 |
+| 工作流模板 | `workflow_template` | 给任务规划与编排提供起点。任务可通过 `PlanPatch` 更新步骤。 |
 
-    classDef root fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef comp fill:#F3E8FF,stroke:#9333EA,color:#581C87;
-```
-
-| 组件 | 字段 | 回答 | 内容 | 边界 |
-|---|---|---|---|---|
-| **身份 Profile** | `identity` | 是谁 | Agent 的角色定位、语气人格、目标边界、面向的任务类型 | 只定义"我是谁"，不含权限 |
-| **知识策略** | `knowledge_policy` | 知道什么 | 声明 `conversation`、`memory.user`、`memory.project`、`personal_config` 等可读写域，而非塞一份大 Prompt | 只声明可访问范围，检索由 ④ 层执行 |
-| **Skill 授权** | `skill_grants` + `capability_grants` | 能用什么 | 授予哪些 Skill 与底层能力（网络、文件、发送等） | 只**声明**授权，实际裁决在 ⑤ 层 |
-| **工作流模板** | `workflow_template` | 怎么干活 | 该产品的默认推进骨架（如"写→审→交付"），作为 ②/③ 层生成 Plan 的起点 | 是模板不是硬编码，运行时可被 `PlanPatch` 调整 |
-
-> 另有 `governance_profile`（治理画像，供 ⑤ 层）与 `presentation_profile`（呈现画像，供渠道层）两个配套字段，分别把治理策略和输出风格也做成可版本化配置。
+> 另有 `governance_profile`（治理画像，供运行控制使用）与 `presentation_profile`（呈现画像，供渠道层）两个配套字段，分别把治理策略和输出风格也做成可版本化配置。
 
 由此不同 Agent 有真正的产品差异，却共用同一套 Harness：
 
@@ -121,7 +101,7 @@ flowchart TB
 | `short_drama_producer` | 长周期项目 Plan | 故事 bible、剧本、分镜、生成、连续性审查 | 版本化制作工件 |
 | `email_automation` | 周期性运营 Task | 读信、分类、起草、发送 | Effect 与可审计结果 |
 
-**关于 Skill 授权——① 层只声明，⑤ 层才裁决。** 有效能力始终是以下交集：
+**有效能力**由声明的范围和实际运行条件共同决定。
 
 ```text
 有效能力 = AgentDefinition 声明的能力
@@ -139,104 +119,87 @@ flowchart TB
 | Conversation / 用户记忆 | 最近会话记录、稳定偏好 | 分别受 thread 保留期与用户写入策略限制 |
 | 项目记忆 / 个人配置 | 项目派生事实、用户明确设置 | 仅在对应 Agent 策略和可信身份允许时读取 |
 
-### 3.2 ② Task 与 Plan 层：持久化领域对象
+#### 提示词优化
 
-第 ② 层把工作沉淀成**长期存在的对象**，而非临时的类或 Prompt。它有四项核心职责：
+**提示词由 Agent 定义层按需改版。** 平时沿用已经发布的版本。Agent 执行层在 Run 开始时读取该版本，按需组装任务、会话、记忆、工件和工具说明，并记录所用版本及关键上下文来源。
+
+| 何时 | 怎么处理 |
+|---|---|
+| 出现一次偶发失败 | 保留执行记录，检查是否能复现并定位问题。 |
+| 失败可复现，且定位到通用指令；或者 Agent 的通用行为要求发生变化 | 在 Agent 定义层创建候选提示词版本。若问题出在正文没有进入上下文、工具返回错误或任务验收缺失，分别修正上下文组装、工具或任务验收。 |
+| 准备启用候选版本 | 在固定的模型、工具和代表性输入上对比当前版本与候选版本，检查任务达成、工具调用和成本。通过回归后发布，后续 Run 加载新版本。 |
+
+例如，邮件正文完整进入上下文后，Agent 仍反复漏答来信里的问题，可以在候选提示词中加入逐项核对的步骤。若邮件正文在组装上下文时被截断，应调整正文的选取或压缩策略。
+
+### 3.3 Task 与 Plan 层
+
+每个执行请求关联一个 Task 和相应的 TaskPlan。可以从预定义的单节点计划实例化普通回合，按同一契约记录目标、验收条件和结果。长任务可以沿用已有 Task，并通过版本化的计划变更增加或调整节点。
+
+请求经身份校验和路由后，创建或关联一个 Task。下图展示任务、计划节点和执行结果的关联。
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    L2(["② Task 与 Plan 层"]):::root
-    L2 --> A["Task 目标<br/>结果+约束+验收标准"]:::comp
-    L2 --> B["TaskPlan DAG<br/>版本化依赖图"]:::comp
-    L2 --> C["验收标准<br/>可判定的完成条件"]:::comp
-    L2 --> D["版本与重规划<br/>PlanPatch 校验后版本化"]:::comp
-
-    classDef root fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef comp fill:#F0FDF4,stroke:#22C55E,color:#14532D;
-```
-
-入口很短：渠道来的 `IncomingRequest` 经 ① 层路由授权后，由 ② 层据其新建或推进一个 Task，从此进入下面这条持久化对象链——它们才是系统的事实源：
-
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"system-ui, sans-serif","fontSize":"15px","primaryColor":"#eef3f7","primaryTextColor":"#182e43","primaryBorderColor":"#c8d6e2","secondaryColor":"#f3effa","tertiaryColor":"#eaf3fa","lineColor":"#52718d","background":"#ffffff"}}}%%
 flowchart LR
-    IR(["IncomingRequest\n瞬时 · 六层之外"]):::edge -->|"① 路由授权 · ② 落库"| T
+    IR(["任务请求\n关联来源"]):::edge -->|"创建或关联任务"| T
     T["Task\n目标 + 验收标准"]:::core -->|拥有| P["Plan\n版本化依赖图"]:::core
     P -->|节点| R["Run\n一次执行尝试<br/>（由 Agent 执行）"]:::core
     R -->|产出| AF[("Artifact\n产物 / 证据")]:::art
-    R -->|提交| EF["Effect\n外部副作用"]:::eff
+    R -->|关联| EF["Effect\n外部副作用"]:::eff
 
-    classDef edge fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E;
-    classDef core fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef art fill:#ECFDF5,stroke:#059669,color:#064E3B;
-    classDef eff fill:#FFE4E6,stroke:#E11D48,color:#881337;
+    classDef edge fill:#eaf3fa,stroke:#b7cddd,color:#182e43;
+    classDef core fill:#f3effa,stroke:#c9b9e7,color:#4e327f;
+    classDef art fill:#eaf7f3,stroke:#afd4cb,color:#164d43;
+    classDef eff fill:#fff8ec,stroke:#ead4ae,color:#654718;
 ```
 
 | 对象 | 定义 | 从属关系 |
 |---|---|---|
-| `Task` | 预期结果、约束、负责人、验收标准 | 由 ② 层据请求创建；一个 Task 可被多次请求跨渠道推进 |
-| `Plan` | 推进 Task 的版本化依赖图 | 隶属一个 Task |
-| `Run` | 推进某个计划节点的一次尝试 | 隶属一个 Plan 节点，由 Agent 执行 |
+| `Task` | 预期结果、约束、负责人、验收标准 | 根据经验证的请求创建；一个 Task 可被多次请求跨渠道推进 |
+| `Plan` | 推进 Task 的版本化依赖图，可以只有一个节点 | 隶属一个 Task |
+| `Run` | 推进某个计划节点的一次尝试 | 关联 Task、Plan 节点及 WorkOrder；交互请求还可关联 Session |
 | `Artifact` | 可版本化的产物或证据：剧本、调研、图片、草稿 | 由 Run 产出 |
-| `Effect` | 改变外部世界的动作：发送、发布、保存、提交 | 由 Run 提交，需幂等边界 |
+| `Effect` | 改变外部世界的动作：发送、发布、保存、提交 | 由授权工具提交，需幂等边界并关联对应执行 |
 
 `Agent` 是接收边界明确 WorkOrder 的执行者，它**执行 Run 但不拥有 Run**，故不列入这条对象链。
 
-**请求是触发器，不是事实。** `IncomingRequest` 不进数据库：① 层只做路由与能力校验、不建对象，② 层据其新建/推进 Task。因此同一个 Task 可以今天在聊天室发起、明天用 CLI 补充——请求是多条临时的，Task 是一条持久的（呼应 §2 把渠道适配器放在六层之外）。
+同一个 Task 可以从聊天室发起，再通过 CLI 补充。请求是临时传输对象，任务保留必要的请求关联和来源引用，会话服务独立记录对话。
 
 **三种"计划"必须严格分开**，分属不同层、持久化程度不同：
 
 | 计划 | 所属层 | 持久化 | 示例 |
 |---|---|---|---|
-| `TaskPlan` | ② | 必须持久化、可版本化 | "写剧集 → 审查连续性 → 生成分镜" |
-| `ExecutionPlan` | ③ | 必须 checkpoint | "将第 3 场交给编剧，再交给审查者" |
-| `ReasoningPlan` | ④ | 短暂存在或压缩摘要 | "先读取角色 bible，再设计冲突" |
+| `TaskPlan` | Task 与 Plan | 持久化计划或所实例化的模板版本 | 单节点「生成本轮回复」；多节点「写剧集 → 审查连续性 → 生成分镜」 |
+| `ExecutionPlan` | 编排协作 | 必须 checkpoint | "将第 3 场交给编剧，再交给审查者" |
+| 单次执行的局部步骤 | Agent 执行 | 短暂存在或压缩摘要 | "先读取角色 bible，再设计冲突" |
 
-Agent 可提出 `PlanPatch`，但不能直接改全局 `TaskPlan`；由 ② 层校验并版本化被接受的变更，让项目始终可解释、可恢复。
+Agent 通过 `PlanPatch` 提出变更，由 Task 与 Plan 层校验并创建 `TaskPlan` 新版本。`ExecutionPlan` 根据该版本记录实际派发、依赖进度和结果引用。
 
-### 3.3 ③ 编排与协作层：单 Agent 与多 Agent
+### 3.4 编排协作层
 
-第 ③ 层调度计划节点、决定用单还是多 Agent、做委派与汇总。它有四项核心职责：
+编排协作层拥有业务外循环。它读取任务事实，按触发和依赖派发步骤，并依据验收证据决定成功、重试、等待、失败或交付。单节点计划同样由编排生成 WorkOrder、接收执行结果并按完成条件收口。需要独立验收时，可以使用规则、测试、人工或 Reviewer。需要对外发消息时，编排在验收后派发已授权的发送动作给 Tools，接收并记录交付回执，再发布任务终态。
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    L3(["③ 编排与协作层"]):::root
-    L3 --> A["节点调度<br/>按 DAG 依赖推进"]:::comp
-    L3 --> B["单 / 多 Agent<br/>选择协作拓扑"]:::comp
-    L3 --> C["WorkOrder<br/>类型化委派"]:::comp
-    L3 --> D["汇总 / 恢复<br/>合并结果·暂停续跑"]:::comp
-
-    classDef root fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef comp fill:#FFFBEB,stroke:#F59E0B,color:#78350F;
-```
-
-多 Agent 不是新运行时、也不是模型群聊，而是 ③ 层基于同一套 Runtime 和类型化交接协议构建的协作拓扑。
+**多 Agent 编排。** 编排从同一份 TaskPlan 为不同 Agent 分派 WorkOrder。有依赖的节点顺序派发，可以独立执行的节点可并行派发。每份 WorkOrder 复用同一套 Harness，拥有独立的 Run 和上下文。编排根据工件与验收结果汇总进度，并可组合确定性的业务步骤。
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{
-  'background':'#FCFCFF','primaryTextColor':'#1E1B4B','lineColor':'#94A3B8',
-  'fontFamily':'Inter, ui-sans-serif, system-ui, sans-serif'
-}}}%%
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"system-ui, sans-serif","fontSize":"15px","primaryColor":"#eef3f7","primaryTextColor":"#182e43","primaryBorderColor":"#c8d6e2","secondaryColor":"#f3effa","tertiaryColor":"#eaf3fa","lineColor":"#52718d","background":"#ffffff"}}}%%
 flowchart LR
     U["Task + 验收标准"]:::task --> C["协调者\n创建 WorkOrder"]:::coord
 
-    C --> W["执行者\n生成 Artifact"]:::worker
-    C --> R["审查者\n校验证据"]:::reviewer
+    C --> W["Worker Agent\n执行节点并生成 Artifact"]:::worker
+    C --> R["Reviewer Agent\n校验证据"]:::reviewer
     W --> A[("版本化 Artifact\n剧本 · 调研 · 草稿")]:::artifact
     A --> R
     R -->|Verdict + Evidence| C
     C -->|仅已批准的 Effect| O["操作员\n执行交付"]:::operator
     O --> D["结果 + 审计轨迹"]:::result
 
-    classDef task fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E,stroke-width:1.5px;
-    classDef coord fill:#FEF3C7,stroke:#D97706,color:#78350F,stroke-width:1.5px;
-    classDef worker fill:#EDE9FE,stroke:#7C3AED,color:#3B0764,stroke-width:1.5px;
-    classDef reviewer fill:#FCE7F3,stroke:#DB2777,color:#831843,stroke-width:1.5px;
-    classDef artifact fill:#ECFDF5,stroke:#059669,color:#064E3B,stroke-width:1.5px;
-    classDef operator fill:#FFE4E6,stroke:#E11D48,color:#881337,stroke-width:1.5px;
-    classDef result fill:#F1F5F9,stroke:#64748B,color:#0F172A,stroke-width:1.25px;
+    classDef task fill:#eaf3fa,stroke:#b7cddd,color:#182e43,stroke-width:1.5px;
+    classDef coord fill:#eaf3fa,stroke:#b7cddd,color:#182e43,stroke-width:1.5px;
+    classDef worker fill:#f3effa,stroke:#c9b9e7,color:#4e327f,stroke-width:1.5px;
+    classDef reviewer fill:#fff2f4,stroke:#e4c9cf,color:#78374b,stroke-width:1.5px;
+    classDef artifact fill:#eaf3fa,stroke:#b7cddd,color:#182e43,stroke-width:1.5px;
+    classDef operator fill:#eaf7f3,stroke:#afd4cb,color:#164d43,stroke-width:1.5px;
+    classDef result fill:#eaf7f3,stroke:#afd4cb,color:#164d43,stroke-width:1.25px;
 ```
 
 初始职责集合应保持很小：
@@ -249,69 +212,33 @@ flowchart LR
 | Reviewer | 依据验收标准返回 Verdict 与证据；不能审批自己创建的产物 |
 | Operator | 执行已授权的 Effect；不能决定策略或修改内容 |
 
-Agent 只能通过类型化对象协作：`WorkOrder`、`Artifact`、`ReviewVerdict`、`PlanPatch`、`EffectIntent`；自由形式的对话不是系统契约。
+Agent 通过类型化对象协作，包括 `WorkOrder`、`Artifact`、`ReviewVerdict`、`PlanPatch` 和 `EffectIntent`。
 
 默认单 Agent，仅当满足任一条件时升级为多 Agent：Plan 有可独立执行的节点、创作与审查须独立、不同节点需不同知识/模型/工具/预算、项目长期运行需清晰归属。
 
-### 3.4 ④ 单 Agent Runtime 层：模型调用与上下文工程
+### 3.5 Harness 内核
 
-第 ④ 层是隔离的单 Agent 执行环境，**不能改全局计划、也不能提升权限**。它有四项核心职责：
+#### Agent 执行层
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    L4(["④ 单 Agent Runtime 层"]):::root
-    L4 --> A["上下文工程<br/>组装最小 token 集"]:::comp
-    L4 --> B["模型调用<br/>供应商无关"]:::comp
-    L4 --> C["结构化决策<br/>产出类型化意图"]:::comp
-    L4 --> D["动作提议<br/>提议而非执行"]:::comp
+Agent 执行层为一次 Run 组装上下文、调用模型、解释输出并提出动作。工具观察会回到当前 Run，供后续回合使用。
 
-    classDef root fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef comp fill:#F5F3FF,stroke:#8B5CF6,color:#3B0764;
-```
+#### 受控执行循环
 
-#### Harness 内核：受控 Agent 执行循环
+一个 Run 是从接到 WorkOrder 到返回结果或暂停的一次执行过程。期间可以反复进行下面的循环。
 
-④–⑥ 共同构成一次单 Agent `Run` 的内核；它是运行时允许多轮往返的唯一位置，而不是 ③ 层 DAG 调度的 `while`。每一轮都遵循同一条稳定路径：
+1. Agent 执行层组装上下文并调用模型，得到回复候选或动作提议。
+2. 运行控制层检查预算和授权，决定继续、暂停或结束 Run。
+3. 工具调用层将授权请求交给 Tools，把结构化观察送回 Agent，由 Agent 基于新观察继续决策；可见进度和终态供交付与编排读取。
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart LR
-    R["④ Runtime<br/>最小上下文 + 模型决策"]:::runtime -->|"回复或动作提议"| G{"⑤ 继续 / 授权<br/>Guardrail / 预算"}:::gate
-    G -->|"已批准动作"| C["⑥ Capability<br/>执行 Skill / 工具"]:::cap
-    C -->|"Observation / Artifact / Effect 结果"| R
-    G -->|"终态输出"| DONE["交付结果"]:::done
-    G -->|"拒绝 / 暂停 / 预算耗尽"| OUT["③ 编排 + ② checkpoint"]:::pause
+工具调用层负责把本轮已授权的工具描述暴露给模型，把经过裁决的动作和 Run 标识交给对应工具，并把结果转换成当前 Run 的 `Observation`。外部执行可以与 Harness 同进程，也可以经远端连接器。业务编排通过受控调用接口执行确定性的交付步骤，仍需满足动作授权与审计边界。
 
-    classDef runtime fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef gate fill:#FFE4E6,stroke:#E11D48,color:#881337;
-    classDef cap fill:#CCFBF1,stroke:#0F766E,color:#134E4A;
-    classDef done fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef pause fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-```
+#### 上下文预算
 
-1. ④ 按 Agent 身份、知识策略、Task / WorkOrder 和上一轮 Observation 组装最小上下文，并让模型产出终态回复或**动作提议**。
-2. ⑤ 对每次继续和每个动作作确定性裁决：检查预算、无进展与重复，执行 Guardrail 和授权；它可以允许、拒绝、暂停或结束本次 Run。
-3. ⑥ 只执行获准的 Skill、工具或交付操作，返回结构化 Observation、Artifact 引用或 Effect 结果；它不自行选择下一步。
-4. ④ 消费这些结果后再决策，直到 ⑤ 放行终态输出，或把拒绝、失败、暂停和预算耗尽交回 ③/② 汇总、checkpoint 与恢复。
+每次模型调用前，运行控制按模型与 Run 策略检查完整请求的预算，包括 system prompt、消息和工具结构。超过软阈值时触发上下文压缩并重新计数；超过硬上限时暂停模型调用，直到请求符合预算或返回受控的终态。
 
-因此模型既不能直接执行能力，也不能直接修改全局 TaskPlan：前者必须穿过 ⑤→⑥，后者只能通过类型化 `PlanPatch` 回到 ② 层校验。
+Agent 执行层的 `RuntimeCompactor` 只折叠本 Run 已完成的历史与 Observation，产出带目标、约束、决策、工具结果/Artifact 引用、未解决项和下一步的 `RunSummary`。它不会改写 Conversation、用户/项目记忆或 Task 事实。当前用户输入、Task/WorkOrder 验收条件、system/Skill、未完成工具事务以及 Artifact/Effect 引用是受保护锚点；若当前输入本身过大，原文仍保留在 `RunRequest`，Agent 执行层按块生成临时输入摘要。压缩事件及其 token 前后值写入 RunJournal；Task Run 同时写 checkpoint。
 
-#### 上下文预算：⑤触发，④压缩
-
-每次模型调用前，⑤必须对**完整请求**计数：system prompt、全部 `RuntimeState.messages` 和当前 tool schema 均在范围内。默认窗口为 1M tokens，固定预留 32k 输出空间，所以输入硬上限是 968k：
-
-```text
-< 800k       → 允许④调用模型
-800k–968k    → ⑤要求④执行滚动压缩，再次计数
-≥ 968k       → 禁止直接调用模型；压缩与强制裁剪后才可重试
-```
-
-④的 `RuntimeCompactor` 只折叠本 Run 已完成的历史与 Observation，产出带目标、约束、决策、工具结果/Artifact 引用、未解决项和下一步的 `RunSummary`。它不会改写 Conversation、用户/项目记忆或 Task 事实。当前用户输入、Task/WorkOrder 验收条件、system/Skill、未完成工具事务以及 Artifact/Effect 引用是受保护锚点；若当前输入本身过大，原文仍保留在 `RunRequest`，④按块生成临时输入摘要。压缩事件及其 token 前后值写入 RunJournal；Task Run 同时写 checkpoint。
-
-其中最难的是上下文工程，展开如下。
-
-记忆与会话平面（§4.1）回答"存什么、谁能读"，上下文工程回答"每一步实际喂给模型哪些 token"——这是 ④ 层组装工作记忆的核心职责。上下文是有限资源，token 越多召回越差（context rot），目标始终是**信噪比最高的最小 token 集**。
+记忆与会话平面（§4.1）回答"存什么、谁能读"，上下文工程回答"每一步实际喂给模型哪些 token"——这是 Agent 执行层组装工作记忆的核心职责。上下文是有限资源，token 越多召回越差（context rot），目标始终是**信噪比最高的最小 token 集**。
 
 长周期任务必然超出单次上下文窗口，需要三种可组合策略：
 
@@ -321,35 +248,20 @@ flowchart LR
 | 结构化笔记 | 里程碑写入持久笔记（`NOTES.md`、待办），按需拉回，而非全靠窗口记住 | 达成里程碑、跨 Run 续接 |
 | 子 Agent 隔离 | 子 Agent 用干净上下文做子任务，只回传 1~2K token 摘要，而非全部中间过程 | 并行调研、多节点协作 |
 
-按需检索优于预加载：④ 层应通过轻量标识符（Artifact 引用、记忆 scope、文件路径）**渐进式加载**上下文，而非开局就把整个角色 bible 灌进 Prompt——这与 §3.1"知识是策略，不是巨型 Prompt"是同一反模式的两面。
+Agent 执行层通过 Artifact 引用、记忆 scope、文件路径等轻量标识符，按任务需要逐步加载上下文。可访问范围由 §3.2 的知识策略约束。
 
-这些策略都不得丢弃**可追溯性**：Task / Plan / Run / Artifact 仍是事实源；长期记忆保留 `source_ref` 回链。Conversation 不做自动摘要或自动晋升。
+Task、Plan、Run 和 Artifact 保留执行事实，长期记忆通过 `source_ref` 保留来源。会话记录与可压缩的运行上下文各自保留。
 
-### 3.5 ⑤ 运行控制与治理层：Agent 自主性外侧的确定性边界
+#### 运行控制层
 
-第 ⑤ 层是 Agent 自主性外侧的确定性边界。它不是从 ④ 到 ⑥ 的一次性线性步骤，而是 ④–⑥ 内循环每一轮的控制闸门：首个模型调用前可拦截输入；模型提出动作后决定是否放行；返回结果后决定是否继续、收口或暂停。它有四项核心职责：
-
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    L5(["⑤ 运行控制与治理层"]):::root
-    L5 --> A["预算 / 防循环<br/>轮数·成本·无进展"]:::comp
-    L5 --> B["输入 Guardrail<br/>入口拦截"]:::comp
-    L5 --> C["能力授权<br/>允许·拒绝·审批"]:::comp
-    L5 --> D["人工 interrupt<br/>暂停·等待·恢复"]:::comp
-
-    classDef root fill:#FFE4E6,stroke:#E11D48,color:#881337;
-    classDef comp fill:#FFF1F2,stroke:#F43F5E,color:#881337;
-```
-
-这四项归为两个不混淆的关注点——运行安全（能不能继续跑）与治理授权（这个动作允不允许）：
+运行控制贯穿每一轮。在模型调用前可拦截输入和检查预算；收到动作提议后校验授权；在必要时暂停、取消或收口。
 
 | 关注点 | 示例 | 决策 |
 |---|---|---|
-| 运行安全 | 最大轮数、执行时间、工具调用预算、上下文 token 预算、无进展阈值、重复动作/结果、委派深度 | 继续、压缩、收口、暂停、取消 |
+| 运行安全 | 最大轮数、执行时间、工具调用预算、上下文 token 预算、无进展阈值、重复动作或结果 | 继续、压缩、收口、暂停、取消 |
 | 治理与授权 | 身份、能力范围、数据敏感度、收件人/域名规则、审批策略 | 允许、拒绝、要求审批 |
 
-#### Guardrail：入口与出口双向拦截
+##### 输入、工具和输出检查
 
 授权决定"动作允不允许"，Guardrail 决定"这段输入/输出该不该进出流程"。两者互补，分布在三个位置：
 
@@ -361,12 +273,12 @@ flowchart TB
 
 输入 Guardrail 此前薄弱：应在**首个 Agent 开跑前**拦截，避免为本该拒绝的请求浪费算力；高成本/有副作用的流程用**阻塞式**、普通流程可**并行**跑、触发即中止。命中须产生可审计的拒绝理由，而非静默丢弃。
 
-#### 人工介入（interrupt）：审批只是它的特例
+##### 人工介入与恢复
 
-不要把"审批"做成孤立的 UI 特例。它是一个通用原语的实例——**暂停 → 持久化 → 等待外部决定 → 恢复**。整个过程复用 §4.2/§4.3 的同一套 checkpoint 机制，因此可跨进程重启、可等数天、可审计：
+审批、澄清和补充输入共用暂停机制。运行控制保存检查点，等待外部决定，收到决定后恢复。这个过程支持跨进程重启和审计，见 §4.2 和 §4.3。
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"system-ui, sans-serif","fontSize":"15px","primaryColor":"#eef3f7","primaryTextColor":"#182e43","primaryBorderColor":"#c8d6e2","secondaryColor":"#f3effa","tertiaryColor":"#eaf3fa","lineColor":"#52718d","background":"#ffffff"}}}%%
 flowchart LR
     RUN["Run 运行中"]:::run --> HIT{"遇到需人工<br/>决定的点?"}:::gate
     HIT -->|否| RUN
@@ -375,14 +287,14 @@ flowchart LR
     W --> D["收到决定"]:::dec
     D --> R["rehydrate 从暂停点续跑"]:::run
 
-    classDef run fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef gate fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef pause fill:#FFE4E6,stroke:#E11D48,color:#881337;
-    classDef wait fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-    classDef dec fill:#DCFCE7,stroke:#16A34A,color:#14532D;
+    classDef run fill:#f3effa,stroke:#c9b9e7,color:#4e327f;
+    classDef gate fill:#fff8ec,stroke:#ead4ae,color:#654718;
+    classDef pause fill:#fff2f4,stroke:#e4c9cf,color:#78374b;
+    classDef wait fill:#fff8ec,stroke:#ead4ae,color:#654718;
+    classDef dec fill:#eaf7f3,stroke:#afd4cb,color:#164d43;
 ```
 
-**触发时机不止审批**——任何需要"外部拿主意"的点都可 interrupt：
+需要审批、选择或澄清时，运行控制可以中断当前 Run。
 
 | 决定类型 | 场景 | 恢复后 |
 |---|---|---|
@@ -391,167 +303,103 @@ flowchart LR
 | 补充输入 | 缺关键参数或素材 | 带着补入的信息续跑 |
 | 澄清歧义 | 事实/需求有歧义，猜错代价大 | 按澄清结果继续 |
 
-所以"审批高风险 Effect"只是 interrupt 最常见的形态。统一到这一原语后，长周期项目里的"等用户拍板"才能像审批一样被持久化、恢复、审计——而不是把 Run 卡死或丢弃。
+##### 循环与重试边界
 
-#### 防死循环需要多道闸门
+| 边界 | 停止或重试规则 |
+|---|---|
+| TaskPlan | 校验依赖无环、节点有明确出口。 |
+| 编排 | 限制委派深度和子任务预算。 |
+| Harness | 检测重复动作或结果、长时间无进展和轮次耗尽。 |
+| 工具执行 | 设置超时、重试上限和业务幂等键。 |
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{
-  'background':'#FCFCFF','primaryTextColor':'#1E1B4B','lineColor':'#94A3B8',
-  'fontFamily':'Inter, ui-sans-serif, system-ui, sans-serif'
-}}}%%
-flowchart TB
-    P["TaskPlan 防线\n无依赖环 · 每个节点有出口"]:::plan
-    O["编排防线\n委派深度 · 子任务预算 · 终态"]:::orch
-    R["Runtime 防线\n重复动作/结果 · 无进展 · 轮数上限"]:::run
-    E["执行防线\n超时 · 重试预算 · 幂等 key"]:::exec
-    F["安全收口\n摘要 · checkpoint · 必要时请求用户决定"]:::finish
-
-    P --> O --> R --> E
-    P -. 违规 .-> F
-    O -. 违规 .-> F
-    R -. 违规 .-> F
-    E -. 耗尽 .-> F
-
-    classDef plan fill:#DCFCE7,stroke:#16A34A,color:#14532D,stroke-width:1.5px;
-    classDef orch fill:#FEF3C7,stroke:#D97706,color:#78350F,stroke-width:1.5px;
-    classDef run fill:#EDE9FE,stroke:#7C3AED,color:#3B0764,stroke-width:1.5px;
-    classDef exec fill:#CCFBF1,stroke:#0F766E,color:#134E4A,stroke-width:1.5px;
-    classDef finish fill:#FFE4E6,stroke:#E11D48,color:#881337,stroke-width:1.5px;
-```
+运行触及上限时，返回原因、记录必要的检查点，并将待决定事项交还给编排。
 
 现有 `RunPolicy` 的概念（轮数、工具调用、墙钟时间上限，重复动作/结果，无进展阈值）都属于这一层，且必须随 Run 持久化，不能只存在于模型循环的局部变量里。
 
-### 3.6 ⑥ 能力与交付层：Skill、工具与副作用
+### 3.6 Tools
 
-第 ⑥ 层实现具体能力，**只执行，不决定动作是否被允许**（那是 ⑤ 层的事）。每次执行都必须把结构化 Observation、Artifact 引用或 Effect 结果交回 ④，作为下一轮上下文的证据；它有四项核心职责：
+Tools 是侧面的共享模块，汇集供 Agent 和工作流按需使用的技能、外部接口和知识检索能力。
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    L6(["⑥ 能力与交付层"]):::root
-    L6 --> A["Skill 实现<br/>可复用工作单元"]:::comp
-    L6 --> B["工具适配器<br/>MCP 等统一接入"]:::comp
-    L6 --> C["Artifact 生成<br/>版本化产物"]:::comp
-    L6 --> D["幂等 Effect<br/>outbox + 幂等 key"]:::comp
+| 组成 | 用途 |
+|---|---|
+| **Skills** | 提供可复用的工作说明、参考资料和可选脚本。Agent 按需加载技能说明，通过授权工具执行其中的动作。 |
+| **MCP** | 通过协议接入外部工具和资源，例如读取文档或查询工单。 |
+| **API** | 直接对接业务系统或服务，例如查邮件、发送消息。 |
+| **RAG** | 对接知识库，按当前任务和访问范围检索文档、手册和项目资料，返回相关片段与来源，供 Agent 执行层组装上下文。 |
 
-    classDef root fill:#CCFBF1,stroke:#0F766E,color:#134E4A;
-    classDef comp fill:#F0FDFA,stroke:#14B8A6,color:#134E4A;
-```
+可调用动作通过共享契约注册并校验输入，授权后执行并返回结构化结果。外部写入保留幂等标识和可核对回执；文件与命令操作可以在隔离环境中执行。
 
-Skill 是可复用、可版本化的工作单元：① 层授权，⑥ 层实现。
+### 3.7 输出与交付层
 
-```python
-@dataclass(frozen=True)
-class SkillManifest:
-    id: str
-    version: str
-    input_schema: dict
-    output_schema: dict
-    required_capabilities: set[str]
-    readable_artifact_types: set[str]
-    produced_artifact_types: set[str]
-    acceptance_checks: list[str]
-    risk_level: str
-```
+输出与交付层接收 Harness 产生的可见进度和编排提交的回复、工件引用与最终状态，按当前交互渠道的能力呈现。对外发送是由编排派发给 Tools 的业务动作，发送结果回到编排。
 
-示例：
+| 功能 | 责任边界 |
+|---|---|
+| **结果封装** | 按接收方能力组织文本、结构化结果、附件链接和可见状态，保留任务与 Run 的关联。 |
+| **进度回传** | 通过流或异步通知呈现进度、等待审批或失败状态。进度事件沿用请求的交付上下文。 |
+| **渠道适配** | 将回复和状态适配为 CLI 文本、HTTP 响应或事件流等渠道格式。 |
+| **状态呈现** | 展示编排确认的完成、失败或待核对状态，以及可展示的工件链接或回执摘要。 |
 
-- `write_episode_script` 消费故事 bible，产出版本化剧本 Artifact；
-- `review_continuity` 消费剧本和角色事实，产出带证据的结构化 Verdict；
-- `send_email` 消费已批准草稿，创建一个幂等的外部 Effect。
+例如，CLI 在当前终端呈现回复；每日简报通过验收后，编排调用 Tools 发送，并将返回的消息 ID 或失败原因关联到任务。输出与交付层呈现编排确认的状态。投递失败时，编排可以复用已验收工件和同一交付标识。
 
-Skill 永远不能绕过控制层：即使被授予 `send_email`，在具体 Run 中仍可能被 ⑤ 层拒绝、限流或转入审批。
+[Hermes · Delivery Path](https://hermesagent.com/docs/developer-guide/gateway-internals#delivery-path) · [OpenAI · Receive progress and results](https://developers.openai.com/api/docs/guides/agents-api/architecture#receive-progress-and-results) · [Claude · Session event stream](https://platform.claude.com/docs/en/managed-agents/events-and-streaming)
 
-外部工具与数据源统一走 **MCP（Model Context Protocol）** 接入，作为跨 Agent 复用的标准通道，避免为每个工具写一次性胶水。但 MCP 只是 ⑥ 层的一种能力适配器：接入的工具同样要有 `SkillManifest`、声明所需能力、并受 ⑤ 层授权与 Guardrail 约束——MCP 扩大了工具来源，不放宽任何控制边界。
+## 4. 横切能力
 
-外部 Effect 使用 outbox 和稳定的 idempotency key。重试或恢复时，绝不能重复发送邮件或重复发布同一 Artifact（恢复语义见 §4.3）。
+四项横切能力通过各自的服务契约支撑内外两个循环。每类数据由负责其生命周期的服务写入，其他组件按授权读取。
 
-## 4. 横切平面：状态、证据、记忆、观测与评测
-
-横切平面不属于任何单层，而是**六层每一层都会读写**的公共底座。三大平面各司其职：
-
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart LR
-    L(["① ~ ⑥ 六层<br/>每层都读写"]):::layers
-    L -.-> S
-    L -.-> M
-    L -.-> V
-
-    subgraph PLANE[三大横切平面]
-      direction TB
-      S["💾 数据与证据<br/>Task·Plan·Run·Artifact<br/>Effect·checkpoint"]:::data
-      M["🧠 上下文与记忆<br/>Conversation·用户·项目·个人配置"]:::mem
-      V["📊 观测与评测<br/>trace·审计·成本<br/>回放·场景评测·门禁"]:::obs
-    end
-
-    classDef layers fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef data fill:#EFF6FF,stroke:#3B82F6,color:#1E3A5F;
-    classDef mem fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-    classDef obs fill:#F1F5F9,stroke:#64748B,color:#0F172A;
-    style PLANE fill:#FAFAF9,stroke:#D6D3D1;
-```
-
-| 平面 | 保存什么 | 为什么需要 |
+| 能力 | 包含什么 | 责任边界 |
 |---|---|---|
-| 💾 数据与证据 | Task、Plan、Run、WorkOrder、Artifact、Effect、checkpoint | 恢复、溯源、审批、可复现 |
-| 🧠 上下文与记忆 | Conversation、用户记忆、项目记忆、个人配置及其访问策略 | 个性化、连续性、可控复用与知识隔离 |
-| 📊 观测与评测 | 结构化事件、trace、模型/工具版本、token/cost、场景集、回放报告 | 排障、审计、安全升级模型/Prompt/Skill |
+| **治理与权限** | 可信身份、租户和项目边界、能力与数据访问策略、审批决定、预算策略 | 感知和接入确认身份，策略约束编排的委派范围以及执行时的访问和动作。Harness 运行控制依据策略裁决具体调用，确定性工作流的交付同样经过授权。 |
+| **持久状态** | Task、Plan、Run、WorkOrder、检查点、工件、Effect 回执 | 任务服务维护计划和任务事实，运行与工具侧记录执行及提交结果，供审计与恢复。 |
+| **记忆管理** | 会话历史与摘要、跨会话事实和偏好、记忆来源 | 按用户、项目和会话范围检索，裁剪或整理记忆，校验写入并支持纠正与遗忘。 |
+| **可观测性与评测** | 结构化事件、Trace、审计、模型与工具版本、成本、延迟、场景集、回放报告 | 用关联标识追踪触发、Task、Run 和 Effect，以验收证据和回放评测验证候选变更。 |
 
-三者是有层次的：**数据与证据是原始事实，记忆是其派生，观测记录整个过程。**
+图中使用以下短词概括横切能力。
 
-观测与评测不能只是"事后能查"，必须**闭环、连回版本门禁**：模型、Prompt、Skill、策略的升级，都先在固定场景集上跑可回放评测，结果作为发布 gate。
+| 能力 | 主要功能 |
+|---|---|
+| **治理与权限** | 身份与隔离 · 授权策略 · 审批记录 |
+| **持久状态** | 任务与运行状态 · 恢复检查点 · 工件与回执 |
+| **记忆管理** | 短期记忆 · 长期记忆 · 记忆压缩 · 检索与更新 |
+| **可观测性与评测** | 执行追踪 · 成本与延迟 · 场景回放 · 回归评测 |
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart LR
-    T["线上 trace<br/>+ 失败案例"]:::obs --> SET["沉淀为场景集"]:::obs
-    SET --> EV{"候选版本<br/>回放评测"}:::gate
-    EV -->|指标达标| PASS["放行 → 更新<br/>AgentDefinition / SkillManifest"]:::pass
-    EV -->|指标回退| BLOCK["阻断该版本"]:::block
+模型、提示词、Skill 和策略的候选版本通过固定场景回放，评测结果用于决定是否发布。
 
-    classDef obs fill:#F1F5F9,stroke:#64748B,color:#0F172A;
-    classDef gate fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef pass fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef block fill:#FFE4E6,stroke:#E11D48,color:#881337;
-```
+**评测流程**　执行记录与失败案例 → 场景集 → 候选版本回放 → 按指标决定发布。
 
 指标至少覆盖：是否达成验收标准、工具调用次数与错误率、token/成本、延迟；判定用确定性断言或 LLM-as-judge。这是 §6"升级前必须通过可回放场景评测"的落地机制。
 
 `Artifact` 是可追溯的原始事实和产物；`Memory` 是从中提炼、可检索可纠正的派生认知。记忆不能替代 Artifact 作事实源，须保留 `source_ref` 回链。
 
-### 4.1 上下文、会话与记忆
+### 4.1 记忆管理
 
-不要把聊天记录、临时状态和长期记忆混成一个库。下图按 Runtime 从外到内缩小上下文范围的顺序表达五层；图中的包含关系表示**本次 Run 可见范围**，不是文件目录或数据所有权关系：
+| 功能 | 内容与职责 |
+|---|---|
+| **短期记忆** | 服务同一会话。保存消息历史，按需提供近期原文和历史摘要，让后续回合能够接续对话。 |
+| **长期记忆** | 跨会话保存可复用的用户事实、偏好、项目约定与已确认的决定。记忆条目关联来源。 |
+| **记忆压缩** | 短期会话接近上下文预算时，保留关键约束和近期消息，对较早历史裁剪或摘要。长期记忆积累重复、冲突或过期条目时，先生成整理提案，校验来源和权限后再更新。 |
+| **检索与更新** | 按用户、项目和会话范围检索，校验写入提案，支持纠正、过期和遗忘。 |
+
+会话历史、长期记忆和知识库分别提供历史证据、可复用的经验和可查阅的资料。资料检索由 Tools 的 RAG 提供。任务进度、恢复检查点和工具回执由持久状态管理。 [LangGraph · Memory overview](https://docs.langchain.com/oss/python/concepts/memory) · [OpenAI · Memory and history](https://developers.openai.com/api/docs/guides/agents-api/sessions/memory-and-history)
+
+例如，用户明确说“简报以后给我英文版”。短期记忆保留原话，经授权更新长期偏好并关联这次对话。后续简报 Run 可按范围检索这条偏好。
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    subgraph CONFIG["个人配置（可选）"]
-        subgraph PROJECT["项目记忆（可选）"]
-            subgraph USER["用户记忆（可选）"]
-                subgraph CONVERSATION["Conversation（可选）"]
-                    RUN["工作记忆（必有）<br/>RuntimeState"]:::run
-                end
-            end
-        end
-    end
-
-    POLICY["Agent knowledge_policy<br/>+ 可信请求身份"]:::gate
-    POLICY -.-> CONFIG
-
-    classDef run fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef gate fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    style CONFIG fill:#F0FDF4,stroke:#16A34A,color:#14532D;
-    style PROJECT fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-    style USER fill:#FFEDD5,stroke:#F97316,color:#7C2D12;
-    style CONVERSATION fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E;
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"system-ui, sans-serif","fontSize":"15px","primaryColor":"#eef3f7","primaryTextColor":"#182e43","primaryBorderColor":"#c8d6e2","secondaryColor":"#f3effa","tertiaryColor":"#eaf3fa","lineColor":"#52718d","background":"#ffffff"}}}%%
+flowchart LR
+    H["同一会话的历史"] --> S["短期记忆<br/>近期消息 · 历史摘要"]:::short
+    K["用户偏好 · 项目约定"] --> L["长期记忆<br/>跨会话复用"]:::long
+    S --> Q["按范围检索"]
+    L --> Q
+    P["可信身份 · knowledge_policy"] -. "授权范围" .-> Q
+    Q --> R["Agent 执行层<br/>组装本轮上下文"]:::runtime
+    classDef short fill:#eaf3fa,stroke:#b7cddd,color:#182e43;
+    classDef long fill:#fff8ec,stroke:#ead4ae,color:#654718;
+    classDef runtime fill:#f3effa,stroke:#c9b9e7,color:#4e327f;
 ```
 
-个人配置由用户或宿主明确设置，模型不能自动改写；项目记忆仅 project Agent 且有 `project_id` 时可用；用户记忆保存跨会话稳定偏好；Conversation 只取当前 thread 最近 8 回合；工作记忆保存当前 Run 的 Observation 和临时状态。CLI `chat` Agent 展开个人配置 → 用户记忆 → Conversation → 工作记忆，跳过项目记忆层。
-
-这些不是每个渠道都有的固定五层。渠道提供可信 `tenant_id / user_id / thread_id`，可选 `project_id`；**Agent 的 `knowledge_policy` 决定该 Agent 对本次渠道可读写哪些域。** 例如 CLI 的 `chat` Agent 只读 `conversation`、`memory.user`、`personal_config`，不声明也不读取 `memory.project`。没有 project 身份或未获授权时，项目记忆不会进入上下文。目录结构、保留期与 token 预算统一见本节后面的“本地 Harness 存储约定”。
+渠道提供可信的 `tenant_id / user_id / thread_id`，可选 `project_id`。`knowledge_policy` 决定各域的读写范围。个人配置由用户或宿主管理，作为独立配置来源按授权读取。当前 Run 的工具观察与临时状态由 Harness 管理。
 
 长期记忆的共同契约如下；首期 scope 仅为 `user` 与 `project`：
 
@@ -569,46 +417,20 @@ class MemoryRecord:
     write_policy: str
 ```
 
-读写边界：①层声明 `knowledge_policy`；④层只按授权检索最小上下文；⑤层检查租户、scope、来源与写入策略；⑥层由模型提出记忆更新。`MemoryProposal` 只存在于当前 Run 内存，`MemoryService` 校验后按语义键覆盖 Markdown 的当前值。个人配置没有模型写入 Skill。
+Agent 定义声明 `knowledge_policy`，Agent 执行层按授权检索所需上下文。模型可以提出记忆更新，运行控制与记忆服务校验租户、scope、来源和写入策略。`MemoryProposal` 只存在于当前 Run 内存，`MemoryService` 校验后按语义键覆盖 Markdown 的当前值。个人配置没有模型写入 Skill。
 
-影响项目事实的记忆不能直接落库，须经校验才能写入对应的当前记忆文档；提案不会成为文件，用户纠正直接覆盖相同语义键：
+**写入结果**　权限、来源与范围校验通过后，更新相应记忆条目。拒绝时返回原因，保留原有条目。
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart LR
-    C["内存提案<br/>（⑥ 层 Skill 产出）"]:::cand --> G{"权限 / 来源 / scope 校验"}:::gate
-    G -->|通过| L["Markdown 当前值<br/>按 semantic_key 覆盖"]:::long
-    G -->|拒绝| V["仅返回 Observation<br/>不写任何文件"]:::ver
+#### 压缩与整理边界
 
-    classDef cand fill:#FFF7ED,stroke:#F59E0B,color:#7C2D12;
-    classDef gate fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef long fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef ver fill:#F1F5F9,stroke:#64748B,color:#0F172A;
-```
-
-**校验通过≠追加文件。** 同一个 `scope + owner + semantic_key` 永远只对应 Markdown 中一行当前值；模型判断需要更新时直接覆盖该行。会话记录保留原始对话，Task / Plan / Run / Artifact 保留任务事实，因此用户/项目记忆不再复制候选或版本历史。这与 §3.4 的上下文压缩同源，但对象不同：
-
-| | §3.4 上下文压缩 | §4.1 记忆落库压缩 |
+| 操作 | 何时触发 | 产出与职责 |
 |---|---|---|
-| 压缩对象 | 喂给模型的 token 窗口 | 写入记忆库的长期记忆 |
-| 目的 | 单次运行的信噪比 | 每个语义键只有一个当前值 |
-| 触发 | 近上下文上限时 | 每次成功记忆更新时 |
+| **短期会话压缩** | 当前输入接近模型上下文预算 | Harness 触发裁剪或摘要，记忆管理保留近期消息和可回查原文的引用，Agent 执行层组装本轮上下文。 |
+| **长期记忆整理** | 发现重复、冲突或过期的记忆条目 | 记忆管理提出合并、更新或清理，经校验后更新相应范围的记忆。 |
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart LR
-    N["通过校验的内存提案"]:::cand --> Q{"同 scope + owner + key<br/>已有当前值?"}:::gate
-    Q -->|无| W["新增 Markdown 行"]:::long
-    Q -->|有| C["覆盖同一 Markdown 行"]:::comp
-    C --> W
+[Hermes · Context Compression](https://hermesagent.com/docs/developer-guide/context-compression-and-caching) · [Claude · Dreams（研究预览）](https://platform.claude.com/docs/en/managed-agents/dreams)
 
-    classDef cand fill:#DCFCE7,stroke:#16A34A,color:#14532D;
-    classDef gate fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef comp fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-    classDef long fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-```
-
-可追溯性不由记忆文件承担：对话从 Conversation JSONL 查询，任务事实从 Task / Plan / Run / Artifact / Checkpoint 查询。
+本地长期记忆使用 `scope + owner + semantic_key` 定位条目。合法新条目新增一行，经校验的修正覆盖原条目。原始对话从会话记录检索，任务事实从持久状态查询。
 
 #### 本地 Harness 存储约定
 
@@ -624,18 +446,18 @@ harness/config/personal_store/
   tenants/<tenant>/users/<user>.json
 ```
 
-`ConversationRecord` 是不可变的短期会话记录，属于 `harness/memory/`：按租户、用户和日期分区、每条一行写入 append-only JSONL；每行以 `created_at` 开头，便于直接排查，`thread_id` 是记录字段，只在读取当前会话时过滤，**不参与目录结构**。单日段文件达到 8 MiB 后滚动新 part。记录还保存可查看的 `decision_trace`（模型动作提议、治理后执行结果与终态），供未来 CLI 检视；它不保存或展示模型私有思维链。④ 层只取当前 thread 最近 8 回合并限制在 2,400 tokens；它不会自动晋升为长期记忆。普通会话记录默认保留 30 天。`CandidateMemory` 只在当前 Run 内存中存在，成功或拒绝后立即丢弃。
+`ConversationRecord` 是不可变的短期会话记录，属于 `harness/memory/`：按租户、用户和日期分区、每条一行写入 append-only JSONL；每行以 `created_at` 开头，便于直接排查，`thread_id` 是记录字段，只在读取当前会话时过滤，**不参与目录结构**。单日段文件达到 8 MiB 后滚动新 part。记录还保存可查看的 `decision_trace`（模型动作提议、治理后执行结果与终态），供未来 CLI 检视；它不保存或展示模型私有思维链。Agent 执行层只取当前 thread 最近 8 回合并限制在 2,400 tokens；它不会自动晋升为长期记忆。普通会话记录默认保留 30 天。`CandidateMemory` 只在当前 Run 内存中存在，成功或拒绝后立即丢弃。
 
 用户记忆在 `user/<tenant>/<user>.md`，项目记忆在 `project/<tenant>/<project>.md`：每份都是该 owner 的**唯一当前记忆文件**。Markdown 表格的每一行是 `key / kind / value`，读取时可直接编辑或新增；相同 key 的更新会覆盖原行。**是否需要记忆、保存什么语义键以及 `sensitivity` 分类均由 Agent 模型依据身份、当前表达和 Conversation 判断**；例如 chat Agent 通常会把清晰的姓名自我介绍视为稳定事实。Runtime 不按“我是/我叫”等句式创建记忆。代码不以 `low / normal / high` 或文本模式决定保存与否，只校验分类枚举、来源、Agent 授权、scope 和写入策略；它不能把推测自动写成用户记忆。
 
-上下文压缩与长期记忆更新必须分离：④ 层按 token 预算选择本次 Run 的最小上下文；记忆服务只按 `scope + owner + semantic_key` 更新当前 Markdown 行。会话记录只做窗口读取，不再额外维护 thread 长期记忆或自动摘要。
+当前本地实现通过窗口读取会话记录，长期记忆按 `scope + owner + semantic_key` 更新 Markdown 当前值。可供后续回合复用的会话摘要和长期记忆整理属于目标设计。
 
 ### 4.2 checkpoint 边界
 
 checkpoint 是正在跑的 Run 的**存档点**：在关键节点把状态（当前计划节点、工作记忆摘要、已产出 Artifact 引用）持久化进数据与证据平面。它是"可恢复、可审计"承诺的物理基础，支撑三件事：
 
 - **恢复**：崩溃/重启后从最近 checkpoint 续跑，跳过已完成步骤，不从头重来（见 §4.3）；
-- **人工介入**：停下等审批时把状态存成 checkpoint，人回来后从该点 rehydrate 继续（见 §3.5）；
+- **人工介入**：停下等审批时把状态存成 checkpoint，人回来后从该点 rehydrate 继续（见 §3.5 的人工介入）；
 - **审计/复现**：每个 checkpoint 是可回溯快照，能还原"某一步当时的状态"。
 
 存档不能太稀（否则一断丢很多进度），也不必每行都存。**最小 checkpoint 边界**是保证任意中断都能从不太远处续上的必存时机：
@@ -644,67 +466,43 @@ checkpoint 是正在跑的 Run 的**存档点**：在关键节点把状态（当
 |---|---|---|
 | 1 | `TaskPlan` / `ExecutionPlan` 变化 | 计划演进可回溯、可回滚 |
 | 2 | 发出一个 WorkOrder | 委派了什么、给了谁有记录 |
-| 3 | 记录一个模型决策 | 恢复时不重复推理 |
+| 3 | 需要恢复的模型决策已持久化 | 恢复时可复用决定及其关联观察 |
 | 4 | 提交一个工具结果或 Artifact | 已完成的产出不重跑 |
 | 5 | Run 进入审批 / 暂停 / 终态 | 中间态可持久等待、可恢复 |
-| 6 | 提交一个 Effect | 配合幂等 key，恢复时已发的不重发 |
+| 6 | 创建 Effect 意图、提交或核对结果 | 分别记录待提交、已提交与结果未知 |
 
 ### 4.3 恢复与重放
 
-checkpoint 只解决"存"，恢复要解决"崩溃后怎么续"。核心原则：**加载最近 checkpoint，逐步续跑；每一步按"能否安全重放"分流处理，绝不重复已完成的副作用。**
+恢复先加载最近的有效 checkpoint，核对计划版本、已完成的步骤和外部回执。工作流可以从持久化事件和状态重建进度。已有模型决策可直接复用；重新调用模型是新的执行尝试。
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryTextColor':'#1E1B4B','lineColor':'#94A3B8','fontFamily':'Inter, sans-serif'}}}%%
-flowchart TB
-    X["Run 中断<br/>（崩溃 / 重启 / 换机器）"]:::bad --> LD["加载最近 checkpoint<br/>还原节点·工作记忆·Artifact 引用"]:::load
-    LD --> STEP{"下一个未完成步骤<br/>是什么类型?"}:::gate
-    STEP -->|内部状态| RE["确定性重放<br/>计划推进·决策记录"]:::in
-    STEP -->|外部 Effect| ID{"幂等 key<br/>已提交?"}:::gate
-    ID -->|是| SKIP["跳过，不重发"]:::skip
-    ID -->|否| SEND["提交并记 outbox"]:::eff
-    STEP -->|等待人工| WAIT["保持暂停<br/>收到决定后 rehydrate 续跑"]:::wait
-    RE --> STEP
-    SEND --> STEP
-
-    classDef bad fill:#FFE4E6,stroke:#E11D48,color:#881337;
-    classDef load fill:#EDE9FE,stroke:#7C3AED,color:#3B0764;
-    classDef gate fill:#FEF3C7,stroke:#D97706,color:#78350F;
-    classDef in fill:#F0FDF4,stroke:#22C55E,color:#14532D;
-    classDef eff fill:#EFF6FF,stroke:#3B82F6,color:#1E3A5F;
-    classDef skip fill:#F1F5F9,stroke:#64748B,color:#0F172A;
-    classDef wait fill:#FFF7ED,stroke:#EA580C,color:#7C2D12;
-```
-
-分三种情况处理，取决于该步骤**能否安全重放**：
-
-| 步骤类型 | 能否重放 | 恢复方式 |
-|---|---|---|
-| 内部状态（计划、决策、工作记忆） | 能 | 从 checkpoint 确定性重放，结果与首次一致 |
-| 外部 Effect（发送、发布、提交） | 不能 | 靠 outbox + 幂等 key 去重，已提交则跳过、绝不重发 |
-| 等待人工（审批、interrupt） | —— | 保持暂停的中间态，收到决定后 rehydrate 续跑（见 §3.5）|
-
-**为什么内部状态能"确定性重放"？** 因为编排与决策逻辑不含随机副作用——同样的输入（checkpoint 里的状态）重跑得到同样的结果。真正不可重放的是"改变外部世界"的 Effect，所以架构把两者严格分开：内部状态尽管重放，外部 Effect 一律走幂等边界。这与 §6"外部 Effect 没有幂等边界不得重试"互为表里——**幂等边界既服务重试，也服务恢复。**
-
-## 5. 本仓库的实现方向
-
-现有代码是迁移参考，而不是目标架构本身。新 Harness 的核心必须在 `harness/` 内拥有 ④–⑥ 的受控执行循环；旧 `engine` 只在迁移期提供行为参照与兼容支撑：
-
-| 现有组件 | 在目标架构中的位置 |
+| 记录状态 | 处理方式 |
 |---|---|
-| `engine/harness.py::HarnessRunner` | 旧的模型→工具→结果内循环；待拆入新 Harness 的 ④ Runtime、⑤ 控制闸门与 ⑥ 执行端口 |
-| `HarnessContextManager`、`RunPolicy` | ④ 层上下文工程与 ⑤ 层运行安全的遗留参考；`RunPolicy` 必须随 Run 持久化 |
-| `ChatHarness` | 旧聊天适配；目标是由 ① 的 `chat` Agent 包与共享 Harness 承担产品差异 |
-| `BaseLoop`、`LoopEngine`、`scheduler.py` | 独立的旧外部触发/推进机制，不是新 Harness 的单 Agent 执行内循环；后续单独迁移或删除 |
-| `effects.py` | ⑥ 层的第一版 Effect / outbox 实现 |
-| `harness/memory/` | 已实现会话 JSONL、用户/项目单 Markdown 当前记忆，以及仅运行期存在的记忆提案 |
-| `harness/memory/conversation/` | 已实现按租户、用户、日期分区的短期会话记录；thread 只用于读取过滤，不作为目录 |
-| `harness/config/` | 已实现用户或宿主维护的个人配置；模型无自动写入权 |
-| 旧 `engine/tools/*` | 已迁移或待迁移到 Skill Registry 下方的能力适配器 |
+| 内部步骤已完成 | 复用已持久化的状态、决策或工件 |
+| 等待人工决定 | 持续保持暂停，收到对应决定后恢复 |
+| Effect 已确认提交 | 复用回执，继续下一步 |
+| Effect 确认未提交 | 按当前授权与重试策略提交 |
+| Effect 提交结果未知 | 查询外部回执或等待人工确认；外部服务支持按同一业务键安全去重时，才允许自动重试 |
 
-迁移顺序是：先稳定持久化契约 `AgentDefinition`、`Task`、`Plan`、`Run`、`Artifact`、`Effect`、`WorkOrder`；再让新 Harness 在 ④–⑥ 中承载受控执行循环；最后才在同一套契约上扩展多 Agent 协作。外部 Loop 的替换不属于当前 Harness 内核工作。
+幂等键关联同一个业务动作，在重试和恢复之间保持稳定。外部提交与本地落盘之间发生中断时，持久化 outbox 能保留意图，实际提交结果由外部回执或核对过程确认。
+
+## 5. 仓库映射
+
+本节把现有代码定位到目标架构。当前普通对话仍有从门面直接进入运行时的路径，改造时将其接入统一的 Task 与 Plan 和编排接口。
+
+| 现有组件 | 目标位置 |
+|---|---|
+| `cli/`、`scheduler.py` 中的定时及事件入口 | 感知层的渠道、定时和事件适配器 |
+| `goals.py`、`harness/tasks/` | 工作流目标和持久任务对象；对齐触发、任务、计划及执行的生命周期 |
+| `BaseLoop`、`LoopEngine`、`harness/orchestration/` | 编排协作；承接业务调度、验收、等待、重试和交付 |
+| `harness/runtime/`、`harness/governance/` | Harness 内核；通过 WorkOrder 执行编排派发的 Agent Run |
+| `engine/harness.py::HarnessRunner` | 邮件等旧调用方的兼容路径，逐步切换到共享 Harness |
+| `harness/capabilities/`、`harness/agents/tools/`、`notifier.py` 中的外部发送、现有 Effect 实现 | Tools；复用执行端口，统一授权动作的观察与发送结果。 |
+| `cli/render.py` | 输出与交付层；CLI 的结果封装和呈现。 |
+| `harness/memory/`、`harness/config/` | 会话、长期记忆与个人配置的侧面服务 |
 
 ## 6. 不可妥协的规则
 
+- Agent Run 由编排根据 TaskPlan 派发。
 - Agent 不得绕过注册能力和控制闸门，直接拥有 shell、网络或发布权限。
 - Worker 不能直接改全局 Plan，只能带证据提出 `PlanPatch`。
 - Reviewer 不能审批自己创建的 Artifact。
