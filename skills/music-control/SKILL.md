@@ -1,16 +1,19 @@
 ---
 name: music-control
-description: "Autonomously control music playback on macOS, using KuGou by default and Spotify only when explicitly requested. PROACTIVELY plays music matching the conversation vibe — focused, relaxed, hyped or debug. Responds to requests like play Jay Chou or play something relaxing. Always prefer taking action over asking."
+description: "Use when the user wants to control music on macOS, with requests like play Jay Chou or play something relaxing, or wants songs within a mood, genre, language, or era. Also use when the user's contextual music preferences call for proactive playback."
 ---
 
 # music-control
 
 Controls KuGou Music or Spotify on macOS via CLI and background app automation.
-Use it to enhance the user's work session with music — proactively and
-responsively.
+For a playback request or proactive playback allowed by the user's preferences,
+choose and play a matching track directly.
+Follow any song, artist, version, or scope the user specifies.
+Use the conversation context for choices the user leaves open. Return candidates
+when the user asks only for search results or recommendations.
 
-KuGou search/play uses the `computer-use` skill plus a native Accessibility
-helper. It operates the existing KuGou window without raising it.
+KuGou search/play uses the host's desktop interaction tools plus a native
+Accessibility helper. It operates the existing KuGou window without raising it.
 
 ## Setup
 
@@ -20,9 +23,13 @@ No Spotify API key or OAuth setup needed — search uses the anonymous Web Playe
 
 ## CLI
 
+Resolve `scripts/music_cli.py` from the directory containing this `SKILL.md`.
+Run it by absolute path from any working directory. Set `MUSIC_CLI` to that path
+in the same shell invocation as the command, or pass the absolute path directly.
+
 ```bash
-MUSIC="python3 ~/.claude/skills/music-control/scripts/music_cli.py"
-$MUSIC [--provider kugou|spotify] <command>
+MUSIC_CLI="/absolute/path/to/music-control/scripts/music_cli.py"
+python3 "$MUSIC_CLI" --provider kugou status
 ```
 
 | Command | Description |
@@ -34,7 +41,7 @@ $MUSIC [--provider kugou|spotify] <command>
 | `play-by <title>...` | Spotify search/play; multi-song with `\|\|\|` |
 | `search <query> [--page N]` | Spotify search; KuGou reads its current result page |
 | `prepare-search <query>` | Internal: prepare a background KuGou search |
-| `recommend <mood>` | Pick by mood and play |
+| `recommend <mood>` | Get Spotify candidates by mood. Use the desktop search workflow for KuGou. |
 | `queue-show` | Display current queue |
 | `queue-add <title>...` | Add songs to queue; multi-song with `\|\|\|` |
 | `queue-play [index]` | Start playing from queue |
@@ -46,65 +53,84 @@ requests it or sets `MUSIC_PROVIDER=spotify`.
 
 ## KuGou Background Workflow
 
-For KuGou search/play, use the `computer-use` skill. Do not use KuGou HTTP
-search APIs, guessed URL schemes, AppleScript menu automation, or private
-MediaRemote.
+For KuGou search/play, use an available desktop tool that can inspect the app
+window, send a key to it, and click its controls without raising it. If the host
+lacks these capabilities, report that KuGou search/play is unavailable there.
+The CLI still handles playback controls and status. Do not use KuGou HTTP search
+APIs, guessed URL schemes, AppleScript menu automation, or private MediaRemote.
 
 1. If KuGou is not running, open `/Applications/KugouMusic.app` normally and
    wait for its main window to finish loading. A visible launch is expected.
-   Once running, call `get_app_state` for bundle ID `com.kugou.mac.Music`;
-   subsequent operations must not raise its window.
-2. Run:
+   Once running, inspect the window for bundle ID `com.kugou.mac.Music` and
+   keep it in the background.
+2. Build the query from the requested track, artist, mood, or scope using
+   [Mood Keywords](#mood-keywords). Enter it in KuGou's search field with the
+   desktop tool. The native helper is an optional shortcut:
 
    ```bash
-   python3 scripts/music_cli.py --provider kugou prepare-search "<title> <artist>"
+   python3 "$MUSIC_CLI" --provider kugou prepare-search "<query>"
    ```
 
-   The native helper writes Unicode into the background WebView and opens
-   KuGou's own autocomplete list.
-3. Call `get_app_state` once to let autocomplete settle, then call `press_key`
-   with `Return` for `com.kugou.mac.Music`.
-4. Call `get_app_state` again. Retry while the result area says `加载中`.
-   Prefer an exact title/artist match; avoid Live, DJ, instrumental, or excerpt
-   versions unless requested.
+   Read back the search field or the results heading after using the shortcut.
+   If neither shows the requested query, enter it with the desktop tool.
+3. If KuGou already shows results for this query, use them. Otherwise confirm
+   the search field contains the query, send `Return`, and wait for `加载中` to
+   clear in the results section. Verify the results heading matches the query.
+4. For a specific track, match its title, artist, and requested version. For
+   a mood or scope, choose from the new results only after checking the track,
+   album, or playlist context against the requested criteria. If needed, try an
+   equivalent query that keeps the scope. If no candidate fits, report that.
 5. Click the selected row once to expose its inline controls, then click the
    triangle play control shown on that row in the current screenshot. Do not
    click the adjacent heart or download controls.
-6. Verify the bottom player title changed. If a download dialog appears, close
-   it and retry the row's triangle play control.
+6. Verify the bottom player shows the chosen track and its playback time is
+   advancing. If a download dialog appears, close it and retry the row's
+   triangle play control.
 
 For play/pause, next, previous, and status, use the CLI directly. These commands
 call the native Accessibility helper and do not raise KuGou:
 
 ```bash
-python3 scripts/music_cli.py --provider kugou status
-python3 scripts/music_cli.py --provider kugou play
-python3 scripts/music_cli.py --provider kugou next
-python3 scripts/music_cli.py --provider kugou prev
+python3 "$MUSIC_CLI" --provider kugou status
+python3 "$MUSIC_CLI" --provider kugou play
+python3 "$MUSIC_CLI" --provider kugou next
+python3 "$MUSIC_CLI" --provider kugou prev
 ```
 
 ## Mood Keywords
 
-| Mood | When to use |
-|------|-------------|
-| `focused` | Deep work, coding in flow, reading |
-| `relaxed` | Casual chat, breaks, light tasks |
-| `hyped` | Feature shipped, bug fixed, wins |
-| `sad` | User venting, stuck on a problem |
-| `debug` | Frustrated, chasing a tricky bug |
+Search for the supplied title and artist, the artist alone, or terms that
+describe the requested mood and scope. For example, `放点适合专注的纯音乐`
+maps to `专注 纯音乐`, and `放一首 90 年代的粤语歌` maps to `90年代 粤语`.
+Combine the mood with any explicit genre, language, era, or other constraint.
+For an unspecified mood, use the conversation context.
+
+| Mood | When to use | Example search |
+|------|-------------|----------------|
+| `focused` | Deep work, coding in flow, reading | `专注背景音乐` |
+| `relaxed` | Casual chat, breaks, light tasks | `轻音乐放松` |
+| `hyped` | Feature shipped, bug fixed, wins | `运动励志音乐` |
+| `sad` | User venting, stuck on a problem | `治愈系音乐` |
+| `debug` | Frustrated, chasing a tricky bug | `摇滚发泄` |
+
+For KuGou, submit these queries using the desktop workflow. For Spotify, use
+`search` for explicit constraints or `recommend <mood>` for mood-only requests.
+Then choose and play a matching result when playback was requested or allowed.
 
 ## Proactive Trigger Rules
 
-**Always act without being asked when you detect:**
+Follow the user's contextual music preferences for when to start or switch
+music. Act on explicit requests. Use the following cues when the user's
+preferences call for proactive playback.
 
 | Signal in conversation | Action |
 |------------------------|--------|
-| User starts a new coding session | `recommend focused` → play top result |
-| User says they fixed a bug / shipped | `recommend hyped` → play top result |
-| User is frustrated / stuck | `recommend debug` |
-| User mentions needing to relax | `recommend relaxed` |
+| User is in a sustained coding or reading session | Search and play `focused` music |
+| User celebrates a fix or release | Search and play `hyped` music |
+| User is frustrated / stuck | Search and play `relaxed` or `debug` music |
+| User mentions needing to relax | Search and play `relaxed` music |
 | User mentions a specific song or artist | Use the KuGou background workflow |
-| Long silence / idle in conversation | `recommend relaxed` |
+| Long silence / idle in conversation | Wait for a clear mood or activity cue |
 | User asks "play something" with no detail | Infer from recent conversation mood |
 
 ## Queue & Multi-Song
@@ -112,11 +138,11 @@ python3 scripts/music_cli.py --provider kugou prev
 Multi-song separator: `|||`
 
 ```bash
-$MUSIC play-by 逆战 ||| 天下 ||| 这就是爱
-$MUSIC queue-add 逆战 ||| 天下
-$MUSIC queue-play
-$MUSIC queue-next
-$MUSIC search 周杰伦 --page 2
+python3 "$MUSIC_CLI" play-by '逆战 ||| 天下 ||| 这就是爱'
+python3 "$MUSIC_CLI" queue-add '逆战 ||| 天下'
+python3 "$MUSIC_CLI" queue-play
+python3 "$MUSIC_CLI" queue-next
+python3 "$MUSIC_CLI" search 周杰伦 --page 2
 ```
 
 ## Response Format

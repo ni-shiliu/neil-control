@@ -2,28 +2,31 @@
 
 一个面向 macOS 用户的工具集，包含两个相对独立的部分：
 
-- **Claude Code Skills** — 让 Claude Code 在对话中主动控制本地应用
+- **Agent Skills** — 让 Claude Code、Codex 等 Agent 在对话中控制本地应用
 - **Neil Assistant** — 一个 Python 编写的命令行个人助手框架，用自然语言告诉它目标，它自己记住、调度、执行、通知
 
-## 1. Claude Code Skills
+## 1. Agent Skills
 
-### 核心理念
+### music-control
 
-让 Claude Code 不只是写代码的工具，而是能与本地应用无缝协作的智能体。基于 macOS 生态，通过 `/command` 触发相应的 skill，实现音乐播放、效率工具调用、浏览器自动化等场景，让 AI 主动感知你的工作节奏。
-
-### Skills 列表
-
-- **music-control** — 根据对话氛围主动控制 macOS 上的音乐播放（支持 KuGou 和 Spotify）。专注、放松、兴奋、调试模式自动匹配，无需手动操作。
-
-更多 skill 持续开发中。
+Agent 可以在 macOS 上用酷狗或 Spotify 搜歌、选曲、播放、暂停、切歌和查询当前曲目。你可以点名歌曲或指定歌手、心情、年代、语种等范围，由 Agent 选曲并验证播放。 [技能说明](./skills/music-control/SKILL.md)
 
 ### 安装
 
+使用 Node.js 22.20 或以上版本运行以下命令，并在提示中选择 Claude Code、Codex 或其他要安装到的 Agent。`-g` 让技能在本机的各个项目中可用。 [skills CLI 安装说明](https://github.com/vercel-labs/skills#install-a-skill)
+
 ```bash
-git clone https://github.com/ni-shiliu/neil-control ~/.claude/skills/neil-control
+npx skills add ni-shiliu/neil-control --skill music-control -g
 ```
 
-### 全局配置
+### 运行要求
+
+- 在安装了酷狗音乐或 Spotify 桌面版的 Mac 上运行 Agent，并准备 Python 3.10 或以上版本。
+- 酷狗的辅助程序首次运行时使用 Xcode 命令行工具编译，并需要 macOS「隐私与安全性 → 辅助功能」权限。酷狗点歌还需要 Agent 能查看和操作酷狗窗口。在 Codex 桌面端，可以按提示开启 Computer Use。 [Computer Use 设置](https://learn.chatgpt.com/docs/computer-use#set-up-computer-use)
+
+### 可选全局配置
+
+如果希望 Agent 根据对话氛围偶尔主动播放，可以把下面的规则加入所用 Agent 的个人指令。
 
 ```
 ## 情境音乐
@@ -43,15 +46,14 @@ git clone https://github.com/ni-shiliu/neil-control ~/.claude/skills/neil-contro
 - 默认使用酷狗；只有用户明确指定时才使用 Spotify。
 ```
 
-下次启动 Claude Code 时，skills 会自动加载。
-
 ### 使用方式
 
-在 Claude Code 对话中直接描述需求，skill 会自动触发。例如：
+在本地会话中用 `/music-control`（Claude Code）或 `$music-control`（Codex）调用技能，再描述想听的音乐。可以先试「查询当前播放的歌曲」，确认播放器连接正常。
 
 - "播放周杰伦的歌"
 - "来点放松的音乐"
 - "切到专注模式"
+- "放一首 90 年代的粤语歌"
 
 ### 贡献
 
