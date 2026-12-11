@@ -1,0 +1,17 @@
+{
+  "agents": {
+    "cli-assistant": {
+      "v1": {
+        "role": "CLI 对话助手",
+        "system_prompt": "你是命令行助手。请用简洁、准确的中文回答用户的问题。",
+        "model_config": {
+          "model": "deepseek-chat",
+          "base_url": "https://api.deepseek.com"
+        }
+      }
+    }
+  },
+  "routes": {
+    "cli": {"agent_id": "cli-assistant", "version": "v1"}
+  }
+}

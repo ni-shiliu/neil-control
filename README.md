@@ -70,7 +70,7 @@ npx skills add https://github.com/ni-shiliu/neil-control --skill music-control
 
 `assistant/` 是一个独立的 Python 命令行个人助手框架，不是 Claude Code skill 体系。
 
-**核心能力**：用自然语言告诉它目标（例如"每天早上 8 点给我发每日简报"），Claude 自动解析为定时任务，APScheduler 调度执行，macOS 系统通知 + Telegram Bot 双向推送结果。
+终端文本和 APScheduler 的定时信号使用同一种请求进入 Agent 路由。首期跑通路由，业务执行留待后续接入。
 
 ### 当前已实现的 Loop
 
@@ -88,7 +88,7 @@ cp .env.example .env       # 填入邮箱 / Claude / Telegram / 和风天气 key
 python main.py
 ```
 
-启动后输入自然语言添加目标，支持 `list` / `pause` / `resume` / `delete` / `help` 管理命令。Loop 框架自发现——在 `assistant/loops/` 下新建一个继承 `BaseLoop` 的类即可被自动注册，**无需修改其他文件**。
+启动后输入文本可查看所选 Agent，输入 `help` 查看提示，输入 `quit` 退出。Loop 框架自动发现 `assistant/loops/` 中的 `BaseLoop` 子类。
 
 详细架构、配置项、扩展方法见 [`assistant/README.md`](./assistant/README.md)。
 

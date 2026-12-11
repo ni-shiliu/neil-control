@@ -1,0 +1,85 @@
+"""Task 层应用入口：接收已绑定请求，规划发布后产出响应。"""
+
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import Runnable
+
+from agents.catalog import AgentCatalog
+from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef
+from perception.inputs import IncomingRequest
+
+from .contracts import PlanningScope, ScopeItem, ScopeResolver
+from .entry import build_task_submit
+from .planner import build_planner
+from .repository import SqliteTaskPlanRepository
+
+# 首版默认数据路径与可覆盖它的环境变量。
+DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / ".data" / "task_plan.sqlite3"
+DB_PATH_ENV = "TASK_PLAN_DB_PATH"
+
+
+def _resolve_db_path(db_path: Path | None) -> Path:
+    if db_path is not None:
+        return db_path
+    configured = os.environ.get(DB_PATH_ENV)
+    if configured:
+        return Path(configured)
+    return DEFAULT_DB_PATH
+
+
+def _catalog_scope(catalog: AgentCatalog) -> ScopeResolver:
+    def resolve(_: str, agent_ref: AgentRef) -> PlanningScope:
+        # 首版未接入资料源，用户材料内联在请求原文；能力取自已登记的 Agent 版本。
+        definition = catalog.get(agent_ref)
+        capabilities = tuple(
+            ScopeItem(id=capability, description=capability) for capability in definition.capabilities
+        )
+        return PlanningScope(sources=(), capabilities=capabilities)
+
+    return resolve
+
+
+def configure_task_entry(
+    *,
+    catalog: AgentCatalog,
+    make_model: Callable[[AgentRef], BaseChatModel],
+    db_path: Path | None = None,
+    resolve_scope: ScopeResolver | None = None,
+) -> Callable[[IncomingRequest[object]], OutgoingResponse]:
+    """配置 Task 层接收函数。
+
+    相邻上游传入同一份 Agent 配置快照，以及按版本构建模型客户端的函数；
+    本层不构建任何模型客户端。
+    """
+    repository = SqliteTaskPlanRepository(_resolve_db_path(db_path))
+    scope_resolver = resolve_scope if resolve_scope is not None else _catalog_scope(catalog)
+    # 每个已绑定版本各自缓存规划入口，模型客户端只按版本取用一次。
+    entries: dict[AgentRef, Runnable] = {}
+
+    def entry_for(agent_ref: AgentRef) -> Runnable:
+        # DeepSeek Chat Completions 目前使用函数调用的结构化输出方式。
+        planner = build_planner(make_model(agent_ref), method="function_calling")
+        return build_task_submit(repository, planner=planner, resolve_scope=scope_resolver)
+
+    def receive(bound_request: IncomingRequest[object]) -> OutgoingResponse:
+        # 相邻上游只补齐 agent_ref；这里按版本取规划入口并补齐 planning。
+        agent_ref = bound_request.agent_ref
+        entry = entries.get(agent_ref)
+        if entry is None:
+            entry = entry_for(agent_ref)
+            entries[agent_ref] = entry
+        planned = entry.invoke(bound_request)
+        planning = planned.planning
+        if isinstance(planning, NeedsInput):
+            # 缺少资料时只把问题交给上游，不发布计划。
+            return OutgoingResponse(request_id=planned.request_id, planning=planning)
+        if not isinstance(planning, PlanRef):
+            raise ValueError("任务入口未返回规划结果。")
+        # 已发布的计划快照随响应上行，下游按它构造执行指令。
+        task_plan = repository.get_plan(planned.principal_id, planning)
+        return OutgoingResponse(request_id=planned.request_id, planning=planning, task_plan=task_plan)
+
+    return receive

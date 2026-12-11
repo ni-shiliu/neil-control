@@ -1,0 +1,31 @@
+# 不提交的内容。各子项目已有的 .gitignore 继续有效，这里补充全局规则。
+
+# 环境变量与凭据
+.env
+.env.*
+!.env.example
+
+# Python 运行产物与虚拟环境
+__pycache__/
+*.py[cod]
+.venv/
+.venv*/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 编辑器配置
+.vscode/
+
+# 工具产生的临时目录
+.qoder-input-files/
+.superpowers/
+
+# assistant2 本地运行数据（任务计划数据库）
+/assistant2/.data/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+.idea
