@@ -48,6 +48,9 @@ def configure_task_entry(
     make_model: Callable[[AgentRef], BaseChatModel],
     db_path: Path | None = None,
     resolve_scope: ScopeResolver | None = None,
+    make_plan_receiver: Callable[
+        [SqliteTaskPlanRepository], Callable[[IncomingRequest[object]], OutgoingResponse]
+    ] | None = None,
 ) -> Callable[[IncomingRequest[object]], OutgoingResponse]:
     """配置 Task 层接收函数。
 
@@ -55,6 +58,8 @@ def configure_task_entry(
     本层不构建任何模型客户端。
     """
     repository = SqliteTaskPlanRepository(_resolve_db_path(db_path))
+    # 编排接收函数在装配时获取仓储，实际交接时只接收已规划请求。
+    receive_plan = make_plan_receiver(repository) if make_plan_receiver is not None else None
     scope_resolver = resolve_scope if resolve_scope is not None else _catalog_scope(catalog)
     # 每个已绑定版本各自缓存规划入口，模型客户端只按版本取用一次。
     entries: dict[AgentRef, Runnable] = {}
@@ -78,7 +83,10 @@ def configure_task_entry(
             return OutgoingResponse(request_id=planned.request_id, planning=planning)
         if not isinstance(planning, PlanRef):
             raise ValueError("任务入口未返回规划结果。")
-        # 已发布的计划快照随响应上行，下游按它构造执行指令。
+        if receive_plan is not None:
+            # 计划提交后才交接，编排响应原样返回上游。
+            return receive_plan(planned)
+        # 默认 CLI 接线仍使用原有的计划快照响应。
         task_plan = repository.get_plan(planned.principal_id, planning)
         return OutgoingResponse(request_id=planned.request_id, planning=planning, task_plan=task_plan)
 

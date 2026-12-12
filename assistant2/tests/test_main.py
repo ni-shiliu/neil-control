@@ -1,3 +1,4 @@
+from dataclasses import replace
 from io import StringIO
 import json
 import os
@@ -109,6 +110,134 @@ def use_fake_models(monkeypatch, *planner_replies, agent_error=None):
         lambda **kwargs: captured["agent_builds"].append(kwargs) or Agent(),
     )
     return captured
+
+
+@pytest.fixture
+def injected_orchestration(agent_settings, task_db, tmp_path, monkeypatch):
+    from agents.definitions import build_planning_model, configure_agents_entry, load_agents
+    from orchestration.app import configure_orchestration_entry
+    from orchestration.contracts import RunResult
+    from perception.cli import session
+    from task_plan.app import configure_task_entry
+
+    catalog, routes = load_agents(agent_settings)
+    orchestration_db = tmp_path / "orchestration" / "state.sqlite3"
+    trace = {"task_plan": [], "orchestration": [], "work_orders": [], "cli": []}
+    format_response = session.format_outgoing_response
+
+    def run_work_order(order):
+        trace["work_orders"].append(order)
+        return RunResult(order.run_id, "completed", output="这是编排执行替身返回的周报正文。")
+
+    def make_plan_receiver(repository):
+        receive = configure_orchestration_entry(
+            get_task=repository.get_task, get_plan=repository.get_plan,
+            run_work_order=run_work_order, db_path=orchestration_db,
+        )
+
+        def observe_orchestration(request):
+            response = receive(request)
+            trace["orchestration"].append((request, response))
+            return response
+
+        return observe_orchestration
+
+    receive_task = configure_task_entry(
+        catalog=catalog, db_path=task_db, make_plan_receiver=make_plan_receiver,
+        make_model=lambda ref: build_planning_model(catalog, agent_settings, ref),
+    )
+
+    def observe_task(request):
+        response = receive_task(request)
+        trace["task_plan"].append((request, response))
+        return response
+
+    def observe_cli(response):
+        trace["cli"].append(response)
+        return format_response(response)
+
+    configure_agents_entry(path=agent_settings, submit=observe_task)
+    monkeypatch.setattr(session, "format_outgoing_response", observe_cli)
+    return trace, routes["cli"], orchestration_db
+
+
+def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_orchestration, monkeypatch, capsys):
+    from common.contracts import OutgoingResponse, PlanRef
+
+    trace, configured_agent, orchestration_db = injected_orchestration
+    plan = plan_response()
+    nodes = plan["draft"]["nodes"]
+    nodes[0]["inputs"] = [{"kind": "request", "ref": "text"}]
+    nodes[1]["inputs"] = [{"kind": "node_output", "ref": "collect"}]
+    nodes.append({
+        "node_id": "review", "objective": "核对周报", "depends_on": ["draft"],
+        "inputs": [{"kind": "node_output", "ref": "draft"}],
+        "output": {"kind": "report", "description": "已核对的周报"},
+        "acceptance_criteria": ["结论可追溯"],
+    })
+    captured = use_fake_models(monkeypatch, plan)
+    text = "周一发布了计划，请写本周周报。"
+    monkeypatch.setattr(sys, "stdin", StringIO(f"{text}\n"))
+
+    run_main()
+
+    (bound, task_response), = trace["task_plan"]
+    (planned, orchestration_response), = trace["orchestration"]
+    rendered, = trace["cli"]
+    order, = trace["work_orders"]
+    assert isinstance(orchestration_response, OutgoingResponse)
+    assert rendered is task_response is orchestration_response
+    assert bound.source == "cli"
+    assert bound.principal_id == f"local:{os.geteuid()}"
+    assert bound.agent_ref == configured_agent
+    assert bound.payload.text == text
+    assert bound.planning is None
+    assert isinstance(planned.planning, PlanRef)
+    assert planned == replace(bound, planning=orchestration_response.planning)
+    assert orchestration_response.request_id == bound.request_id
+    assert order.agent_ref == configured_agent
+    assert order.plan_ref == planned.planning
+    assert order.inputs == (("用户原始请求", text),)
+    steps = json.loads(order.plan)["nodes"]
+    assert [(step["node_id"], step["depends_on"]) for step in steps] == [
+        ("collect", []), ("draft", ["collect"]), ("review", ["draft"]),
+    ]
+    assert [step["inputs"] for step in steps] == [
+        [{"kind": "request", "ref": "text"}],
+        [{"kind": "node_output", "ref": "collect"}],
+        [{"kind": "node_output", "ref": "draft"}],
+    ]
+    assert captured["agent_builds"] == []
+    assert captured["agent_inputs"] == []
+    assert orchestration_db.is_file()
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert f"任务 {order.plan_ref.task_id} 的计划 v1 执行完成。" in output.out
+    assert "这是编排执行替身返回的周报正文。" in output.out
+
+
+def test_main_requests_more_information_before_orchestration(injected_orchestration, task_db, monkeypatch, capsys):
+    from common.contracts import NeedsInput
+
+    trace, configured_agent, orchestration_db = injected_orchestration
+    question = "本周工作记录在哪里？"
+    captured = use_fake_models(monkeypatch, {"kind": "needs_input", "question": question})
+    monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
+
+    run_main()
+
+    (bound, task_response), = trace["task_plan"]
+    rendered, = trace["cli"]
+    assert bound.agent_ref == configured_agent
+    assert task_response.planning == NeedsInput(question)
+    assert rendered is task_response
+    assert trace["orchestration"] == trace["work_orders"] == []
+    assert captured["agent_builds"] == []
+    assert not task_db.exists()
+    assert not orchestration_db.exists()
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert question in output.out
 
 
 def test_main_publishes_the_plan_and_prints_the_agent_reply(agent_settings, task_db, monkeypatch, capsys):

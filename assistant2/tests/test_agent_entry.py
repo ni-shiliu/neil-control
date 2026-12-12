@@ -36,10 +36,14 @@ def make_request():
 
 def test_binds_only_agent_ref_and_returns_the_downstream_receipt():
     from agents.entry import build_agent_entry
+    from common.contracts import OutgoingResponse, PlanRef
 
     catalog, ref = build_catalog()
     request = make_request()
-    receipt = {"accepted": True}
+    receipt = OutgoingResponse(
+        request_id=request.request_id, planning=PlanRef("task-001", 1),
+        execution_status="completed", reply="这是周报正文。",
+    )
     received = []
 
     def submit(bound_request):

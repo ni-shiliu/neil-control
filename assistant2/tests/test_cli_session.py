@@ -96,6 +96,45 @@ def test_formats_a_published_plan_followed_by_the_reply():
     assert format_outgoing_response(response) == "任务 task-001 的计划 v2 已准备。\n这是周报正文。"
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "reply", "expected"),
+    [
+        pytest.param(
+            "completed",
+            "自由文本验收条件尚未独立核验。",
+            "这是周报正文。",
+            "任务 task-001 的计划 v2 执行完成。\n这是周报正文。\n自由文本验收条件尚未独立核验。",
+            id="completed-with-review-note",
+        ),
+        pytest.param(
+            "completed", None, "这是周报正文。",
+            "任务 task-001 的计划 v2 执行完成。\n这是周报正文。",
+            id="completed-without-review-note",
+        ),
+        pytest.param(
+            "waiting", "需要审批。", None,
+            "任务 task-001 的计划 v2 等待处理。\n需要审批。",
+            id="waiting",
+        ),
+        pytest.param(
+            "failed", "执行结果缺少正文。", None,
+            "任务 task-001 的计划 v2 执行失败。\n执行结果缺少正文。",
+            id="failed",
+        ),
+    ],
+)
+def test_formats_execution_status(status, reason, reply, expected):
+    response = OutgoingResponse(
+        request_id="request-001",
+        planning=PlanRef("task-001", 2),
+        reply=reply,
+        execution_status=status,
+        execution_reason=reason,
+    )
+
+    assert format_outgoing_response(response) == expected
+
+
 def test_rejects_a_response_without_a_planning_result():
     with pytest.raises(ValueError, match="规划结果"):
         format_outgoing_response(OutgoingResponse(request_id="request-001"))

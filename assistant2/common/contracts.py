@@ -1,7 +1,7 @@
 """各层共用的数据契约。"""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import ConfigDict, Field
 from pydantic.dataclasses import dataclass as validated_dataclass
@@ -33,9 +33,11 @@ class NeedsInput:
 
 @dataclass(frozen=True)
 class OutgoingResponse:
-    """响应沿链路逐层上行：Task 层填 planning 与 task_plan，Agent 层填 reply。"""
+    """携带规划结果与可选的执行结果，沿调用链逐层上行。"""
 
     request_id: str
     planning: PlanRef | NeedsInput | None = None
     task_plan: "TaskPlan | None" = None
     reply: str | None = None
+    execution_status: Literal["completed", "waiting", "failed"] | None = None
+    execution_reason: str | None = None

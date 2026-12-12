@@ -16,8 +16,17 @@ def format_outgoing_response(response: OutgoingResponse) -> str:
         return planning.question
     if not isinstance(planning, PlanRef):
         raise ValueError("响应缺少规划结果。")
-    receipt = f"任务 {planning.task_id} 的计划 v{planning.version} 已准备。"
-    return f"{receipt}\n{response.reply}" if response.reply else receipt
+    plan_label = f"任务 {planning.task_id} 的计划 v{planning.version}"
+    match response.execution_status:
+        case "completed":
+            lines = (f"{plan_label} 执行完成。", response.reply, response.execution_reason)
+        case "waiting":
+            lines = (f"{plan_label} 等待处理。", response.execution_reason)
+        case "failed":
+            lines = (f"{plan_label} 执行失败。", response.execution_reason)
+        case _:
+            lines = (f"{plan_label} 已准备。", response.reply)
+    return "\n".join(line for line in lines if line)
 
 
 def run_cli(
