@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 
 from agents.catalog import AgentCatalog
+from agents.decision import RequestDecision, build_request_decider
 from agents.entry import configure_agent_entry
 from agents.environment import SHELL_ACCESS_ENV, load_environment, parse_shell_access
 from common.contracts import AgentRef, OutgoingResponse, PlanRef
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import Runnable
 from perception.inputs import CliPayload, IncomingRequest
 
 from . import settings
@@ -73,6 +75,18 @@ class _AgentRuntime:
         self._config_path = config_path
         self._task_receive = task_receive
         self._built_agents: dict[AgentRef, object] = {}
+        self._request_deciders: dict[AgentRef, Runnable[str, RequestDecision]] = {}
+
+    def _get_request_decider(self, ref: AgentRef) -> Runnable[str, RequestDecision]:
+        if ref not in self._request_deciders:
+            definition = self._catalog.get(ref)
+            prompt = self._catalog.get_prompt(definition.prompt_ref)
+            try:
+                model = build_model_client(definition, max_retries=0)
+            except ModelClientConfigurationError as error:
+                raise ValueError(f"配置文件 {self._config_path}.{error}") from None
+            self._request_deciders[ref] = build_request_decider(model, system_prompt=prompt.text)
+        return self._request_deciders[ref]
 
     def get_agent(self, ref: AgentRef) -> object:
         if ref not in self._built_agents:
@@ -89,17 +103,23 @@ class _AgentRuntime:
         return self._built_agents[ref]
 
     def hand_off_request(self, request: IncomingRequest[object]) -> OutgoingResponse:
-        """调用相邻的 Task 层完成规划，再按已发布的计划执行 Agent。"""
+        """由已绑定的 Agent 直接回复，或交给 Task 层完成规划。"""
+        ref = request.agent_ref
+        if ref is None:
+            raise ValueError("请求尚未绑定 Agent 版本。")
+        text = _request_text(request)
+        decision = self._get_request_decider(ref).invoke(text)
+        if decision.kind == "reply":
+            return OutgoingResponse(request_id=request.request_id, reply=decision.reply)
+
+        # 只有 Agent 选择计划时，才向 Task 层交付已经绑定的请求。
         if self._task_receive is None:
             raise ValueError("尚未配置 Task 层的接收函数。")
         response = self._task_receive(request)
         if not isinstance(response.planning, PlanRef) or response.task_plan is None:
-            # 缺少资料：问题原样上行，等待用户补充后重新提交。
+            # 补资料问题或下游交付的回执沿原调用链上行。
             return response
-        ref = request.agent_ref
-        if ref is None:
-            raise ValueError("请求尚未绑定 Agent 版本。")
-        instruction = _work_instruction(_request_text(request), response.task_plan)
+        instruction = _work_instruction(text, response.task_plan)
         # Agent 按版本构建一次并缓存，之后每个请求都用它执行。
         agent = self.get_agent(ref)
         # Agent 带检查点，调用时须给出会话线程；按请求 ID 区分，请求之间互不串扰。
@@ -112,7 +132,7 @@ _runtime: _AgentRuntime | None = None
 
 
 def hand_off_request(request: IncomingRequest[object]) -> OutgoingResponse:
-    """Agent 层调用 Task 层的入口：请求下行，响应上行后补上执行回复。"""
+    """使用当前 Agent 入口直接回复或处理任务。"""
     if _runtime is None:
         configure_agents_entry()
     return _runtime.hand_off_request(request)

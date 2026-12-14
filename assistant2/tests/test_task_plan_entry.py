@@ -7,6 +7,7 @@ from langchain_core.runnables import RunnableLambda
 from common.contracts import AgentRef, NeedsInput, PlanRef
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import (
+    InputRef,
     PatchSubmission,
     PlanDraft,
     PlanNode,
@@ -105,6 +106,50 @@ def test_needs_input_returns_a_copy_without_creating_storage(harness):
     outcome = make_submit(PlanningDecision(kind="needs_input", question="周报资料在哪里？")).invoke(original)
     assert outcome == replace(original, planning=NeedsInput("周报资料在哪里？"))
     assert len(contexts) == 1
+    assert not path.parent.exists()
+
+
+def test_task_submit_canonicalizes_only_the_request_reference(harness):
+    _, repository, contexts, make_submit = harness
+    first = decision()
+    collect, = first.draft.nodes
+    source = InputRef(kind="source", ref="weekly")
+    previous_output = InputRef(kind="node_output", ref="collect")
+    reported_request = InputRef(kind="request", ref="user_message")
+    prepare = collect.model_copy(update={"inputs": (source,)})
+    draft = PlanNode(
+        node_id="draft", objective="起草周报", depends_on=("collect",),
+        inputs=(reported_request, previous_output), output=StepOutput(kind="text", description="周报"),
+        acceptance_criteria=("覆盖记录",),
+    )
+    first = first.model_copy(update={"draft": first.draft.model_copy(update={"nodes": (prepare, draft)})})
+    original = request()
+
+    result = make_submit(first, first).invoke(original)
+
+    stored = repository.get_plan(original.principal_id, result.planning)
+    assert len(contexts) == 1
+    assert stored.nodes[0].inputs == (source,)
+    assert stored.nodes[1].inputs == (InputRef(kind="request", ref="text"), previous_output)
+    assert draft.inputs == (reported_request, previous_output)
+
+
+@pytest.mark.parametrize(("kind", "message"), [
+    ("source", "未授权资料源"),
+    ("node_output", "只能使用直接依赖节点的产出"),
+])
+def test_task_submit_keeps_validation_for_non_request_references(harness, kind, message):
+    path, _, contexts, make_submit = harness
+    initial = decision()
+    node, = initial.draft.nodes
+    inputs = (InputRef(kind="request", ref="user_message"), InputRef(kind=kind, ref="unknown"))
+    node = node.model_copy(update={"inputs": inputs})
+    bad = initial.model_copy(update={"draft": initial.draft.model_copy(update={"nodes": (node,)})})
+
+    with pytest.raises(PlanValidationError, match=message):
+        make_submit(bad, bad).invoke(request())
+
+    assert len(contexts) == 2
     assert not path.parent.exists()
 
 

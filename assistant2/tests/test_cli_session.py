@@ -82,6 +82,12 @@ def test_formats_a_response_that_needs_more_input():
     assert format_outgoing_response(response) == "周报资料在哪里？"
 
 
+def test_formats_a_direct_reply_without_a_plan():
+    response = OutgoingResponse(request_id="request-001", reply="你好！")
+
+    assert format_outgoing_response(response) == "你好！"
+
+
 def test_formats_a_published_plan_without_a_reply():
     response = OutgoingResponse(request_id="request-001", planning=PlanRef("task-001", 1))
 

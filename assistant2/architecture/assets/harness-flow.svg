@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1140" viewBox="0 0 1120 1140" role="img" aria-labelledby="title desc" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">Harness 内部链路与异常出口</title>
+  <desc id="desc">Harness 校验 IncomingRequest，组装一条 HumanMessage，查询已有 Deep Agent 并启动一次 Run。Run 内部循环调用模型和工具。无效请求抛出校验异常，Agent 未就绪返回 failed。Run 结果按有效正文、无效终态、审批中断及图步数耗尽映射响应。未分类异常和用户中断向上抛出。</desc>
+  <defs>
+    <style>
+      .title { font-size: 31px; font-weight: 700; fill: #142c44; }
+      .heading { font-size: 21px; font-weight: 700; fill: #142c44; }
+      .label { font-size: 18px; font-weight: 600; fill: #142c44; }
+      .detail { font-size: 15px; fill: #3d566f; }
+      .path { fill: none; stroke: #526d89; stroke-width: 2; }
+      .branch { stroke-dasharray: 5 4; }
+      .cycle { stroke: #38795c; }
+      .card { fill: #ffffff; stroke: #cad8e6; stroke-width: 1.4; }
+      .boundary { fill: #eaf2fa; stroke: #aac2db; stroke-width: 1.4; }
+      .warning { fill: #fff7e9; stroke: #e3c993; stroke-width: 1.4; }
+      .runtime { fill: #eaf6ef; stroke: #99c3ad; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="1140" rx="20" fill="#f5f8fb"/>
+  <text x="42" y="44" class="title">Harness 内部链路与异常出口</text>
+
+  <rect x="24" y="150" width="1072" height="874" rx="16" fill="#eaf0f7"/>
+  <text x="45" y="180" class="heading">独立 Harness</text>
+
+  <rect x="48" y="67" width="530" height="61" rx="10" class="boundary"/>
+  <text x="69" y="94" class="label">编排 → IncomingRequest</text>
+  <text x="69" y="116" class="detail">已绑定 AgentRef、已发布 PlanRef、整份 WorkOrder</text>
+
+  <rect x="48" y="198" width="530" height="59" rx="10" class="card"/>
+  <text x="69" y="222" class="label">校验执行请求</text>
+  <text x="69" y="244" class="detail">检查 request_id、run_id，并核对主体、Agent 和计划版本</text>
+
+  <rect x="748" y="198" width="324" height="59" rx="10" class="warning"/>
+  <text x="768" y="222" class="label">抛出入口校验异常</text>
+  <text x="768" y="244" class="detail">在查询 Agent 前结束</text>
+
+  <rect x="48" y="286" width="530" height="59" rx="10" class="card"/>
+  <text x="69" y="310" class="label">组装一条 HumanMessage</text>
+  <text x="69" y="332" class="detail">带入完整计划、目标、资料、约束和验收条件</text>
+
+  <rect x="48" y="374" width="530" height="59" rx="10" class="card"/>
+  <text x="69" y="398" class="label">按确切 AgentRef 查询已有 Deep Agent</text>
+  <text x="69" y="420" class="detail">实例由 Agent 层提供并持有</text>
+
+  <rect x="748" y="374" width="324" height="59" rx="10" class="warning"/>
+  <text x="768" y="398" class="label">返回 OutgoingResponse · failed</text>
+  <text x="768" y="420" class="detail">Agent 未就绪，Run 启动次数为零</text>
+
+  <rect x="48" y="470" width="1024" height="272" rx="12" class="runtime"/>
+  <text x="70" y="501" class="heading">一次 Deep Agent Run</text>
+  <text x="70" y="525" class="detail">Harness 调用 invoke 一次 · thread_id = run_id</text>
+
+  <rect x="70" y="575" width="250" height="59" rx="9" class="card"/>
+  <text x="89" y="601" class="label">模型决定下一动作</text>
+  <text x="89" y="623" class="detail">读取完整计划与已有观察</text>
+
+  <rect x="434" y="575" width="250" height="59" rx="9" class="card"/>
+  <text x="453" y="601" class="label">检查现有工具策略</text>
+  <text x="453" y="623" class="detail">允许、受控拒绝或等待审批</text>
+
+  <rect x="800" y="575" width="250" height="59" rx="9" class="card"/>
+  <text x="819" y="601" class="label">执行工具并记录结果</text>
+  <text x="819" y="623" class="detail">工具结果写回消息状态</text>
+
+  <rect x="752" y="502" width="298" height="48" rx="8" class="warning"/>
+  <text x="772" y="532" class="label">需审批 · 暂停并返回中断</text>
+  <text x="358" y="703" class="detail">工具结果或受控拒绝写回后，进入下一轮模型调用</text>
+  <text x="70" y="721" class="detail">模型生成终态时结束。中断或运行异常同样退出本次调用，由 Harness 处理。</text>
+
+  <text x="48" y="813" class="heading">处理本次 Run 的结果</text>
+  <text x="605" y="790" class="detail">未分类异常、KeyboardInterrupt · 向上传播</text>
+
+  <rect x="48" y="848" width="244" height="100" rx="10" class="card"/>
+  <text x="67" y="877" class="label">终态有有效正文</text>
+  <text x="67" y="903" class="detail">completed · 返回正文</text>
+
+  <rect x="308" y="848" width="244" height="100" rx="10" class="warning"/>
+  <text x="327" y="877" class="label">终态无有效正文</text>
+  <text x="327" y="903" class="detail">failed · 返回失败原因</text>
+
+  <rect x="568" y="848" width="244" height="100" rx="10" class="warning"/>
+  <text x="587" y="877" class="label">图中断等待审批</text>
+  <text x="587" y="903" class="detail">waiting · 优先于已有草稿</text>
+
+  <rect x="828" y="848" width="244" height="100" rx="10" class="warning"/>
+  <text x="847" y="877" class="label">图步数耗尽</text>
+  <text x="847" y="903" class="detail">failed · 达到图步数上限</text>
+
+  <rect x="295" y="1051" width="530" height="61" rx="10" class="boundary"/>
+  <text x="316" y="1078" class="label">OutgoingResponse → 编排</text>
+  <text x="316" y="1100" class="detail">保留 request_id、PlanRef 和 run_id，附状态及适用正文</text>
+
+  <g class="path">
+    <path d="M 313 128 V 198 M 313 257 V 286 M 313 345 V 374 M 313 433 V 470"/>
+    <path d="M 320 604 H 434 M 684 604 H 800"/>
+    <path class="cycle" d="M 925 634 V 682 H 195 V 634 M 559 634 V 682"/>
+    <path class="branch" d="M 578 228 H 748 M 578 404 H 748 M 684 585 H 719 V 526 H 752"/>
+    <path d="M 560 742 V 827 M 170 848 V 827 H 950 V 848 M 430 827 V 848 M 690 827 V 848"/>
+    <path class="branch" d="M 770 742 V 771"/>
+    <path d="M 170 948 V 988 H 950 V 948 M 430 948 V 988 M 690 948 V 988 M 560 988 V 1051"/>
+  </g>
+
+  <text x="602" y="218" class="detail">校验失败</text>
+  <text x="602" y="394" class="detail">Agent 未就绪</text>
+  <text x="337" y="592" class="detail">请求工具</text>
+  <text x="721" y="594" class="detail">允许</text>
+
+  <g fill="#526d89">
+    <path d="M 308 189 H 318 L 313 198 Z M 308 277 H 318 L 313 286 Z M 308 365 H 318 L 313 374 Z M 308 461 H 318 L 313 470 Z"/>
+    <path d="M 739 223 V 233 L 748 228 Z M 739 399 V 409 L 748 404 Z M 743 521 V 531 L 752 526 Z"/>
+    <path d="M 425 599 V 609 L 434 604 Z M 791 599 V 609 L 800 604 Z"/>
+    <path d="M 165 839 H 175 L 170 848 Z M 425 839 H 435 L 430 848 Z M 685 839 H 695 L 690 848 Z M 945 839 H 955 L 950 848 Z"/>
+    <path d="M 765 762 H 775 L 770 771 Z M 555 1042 H 565 L 560 1051 Z"/>
+  </g>
+  <path d="M 190 643 H 200 L 195 634 Z" fill="#38795c"/>
+</svg>

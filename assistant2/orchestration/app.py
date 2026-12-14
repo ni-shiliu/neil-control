@@ -12,7 +12,6 @@ from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import Task, TaskPlan
 
 from .checkpoints import claim_execution, execution_thread_id, open_checkpoints
-from .contracts import RunResult, WorkOrder
 from .graph import ExecutionOutput, build_execution_graph
 
 
@@ -47,7 +46,7 @@ def configure_orchestration_entry(
     *,
     get_task: Callable[[str, str], Task],
     get_plan: Callable[[str, PlanRef], TaskPlan],
-    run_work_order: Callable[[WorkOrder], RunResult],
+    receive_harness: Callable[[IncomingRequest[object]], OutgoingResponse],
     db_path: Path | None = None,
 ) -> Callable[[IncomingRequest[object]], OutgoingResponse]:
     path = db_path if db_path is not None else Path(os.environ.get(DB_PATH_ENV) or DEFAULT_DB_PATH)
@@ -59,7 +58,7 @@ def configure_orchestration_entry(
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         with open_checkpoints(path) as checkpointer:
             claimed = claim_execution(checkpointer.conn, thread_id, request.payload.text)
-            graph = build_execution_graph(run_work_order).compile(checkpointer=checkpointer)
+            graph = build_execution_graph(receive_harness).compile(checkpointer=checkpointer)
             if claimed:
                 # 每个图步骤同步落盘，派发前已保存工作单和 Run 标识。
                 result = graph.invoke({"request": request, "task": task, "plan": plan}, config, durability="sync")
@@ -67,14 +66,14 @@ def configure_orchestration_entry(
                 checkpoint = graph.get_state(config)
                 if checkpoint.next or "status" not in checkpoint.values:
                     return OutgoingResponse(
-                        request_id=request.request_id, planning=ref,
+                        request_id=request.request_id, planning=ref, run_id=checkpoint.values.get("run_id"),
                         execution_status="waiting", execution_reason="已有执行记录，结果待核对。",
                     )
                 # 已收口的图状态就是最终回执，重投只读取它。
                 result = cast(ExecutionOutput, checkpoint.values)
 
         return OutgoingResponse(
-            request_id=request.request_id, planning=ref, reply=result["reply"],
+            request_id=request.request_id, planning=ref, run_id=result.get("run_id"), reply=result["reply"],
             execution_status=result["status"], execution_reason=result["reason"],
         )
 

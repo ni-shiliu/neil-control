@@ -1,0 +1,44 @@
+"""将 Deep Agent 图的返回状态映射为上行响应。"""
+
+from collections.abc import Mapping
+from typing import Literal
+
+from langchain_core.messages import AIMessage
+
+from common.contracts import OutgoingResponse, PlanRef
+
+
+def to_outgoing_response(
+    *,
+    request_id: str,
+    plan_ref: PlanRef,
+    run_id: str,
+    state: Mapping[str, object],
+) -> OutgoingResponse:
+    """保留本次运行的关联，并返回可展示的状态和正文。"""
+    status: Literal["completed", "waiting", "failed"] = "failed"
+    reason: str | None = "执行结果缺少有效正文。"
+    reply: str | None = None
+
+    # v1 图状态在中断时可能已有草稿，优先报告等待审批。
+    if state.get("__interrupt__"):
+        status = "waiting"
+        reason = "等待审批工具调用。"
+    else:
+        messages = state.get("messages")
+        last_message = messages[-1] if isinstance(messages, (list, tuple)) and messages else None
+        if isinstance(last_message, AIMessage) and not last_message.tool_calls and not last_message.invalid_tool_calls:
+            text = str(last_message.text)
+            if text.strip():
+                status = "completed"
+                reason = None
+                reply = text
+
+    return OutgoingResponse(
+        request_id=request_id,
+        planning=plan_ref,
+        execution_status=status,
+        execution_reason=reason,
+        reply=reply,
+        run_id=run_id,
+    )

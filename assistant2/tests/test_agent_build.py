@@ -4,10 +4,11 @@ import json
 
 import pytest
 from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel
 
 from agents.environment import ShellAccess
-from common.contracts import AgentRef, OutgoingResponse, PlanRef
+from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef
 from perception.inputs import CliPayload, IncomingRequest
 
 
@@ -52,6 +53,64 @@ def use_fake_runtime(monkeypatch, reply="假回复"):
     # 接收入口通过包里的这个名字构建 Agent，替换它就不会创建真实的模型客户端。
     monkeypatch.setattr("agents.definitions.build_agent", fake_build)
     return runtime, built
+
+
+def test_agent_uses_the_model_decision_to_reply_or_forward_the_same_request(monkeypatch):
+    from agents import definitions
+    from agents.decision import RequestDecision
+    from agents.entry import receive
+
+    request = make_request("你好，帮我看看这周的工作")
+    receipt = OutgoingResponse(request_id=request.request_id, planning=NeedsInput("请提供工作记录。"))
+    outcomes = iter([RequestDecision(kind="reply", reply="你好！"), RequestDecision(kind="plan")])
+    builds = []
+    decisions = []
+    forwarded = []
+
+    def build_decider(model, *, system_prompt):
+        builds.append((model.model_name, system_prompt))
+
+        def decide(text):
+            decisions.append(text)
+            return next(outcomes)
+
+        return RunnableLambda(decide)
+
+    def submit(bound_request):
+        forwarded.append(bound_request)
+        return receipt
+
+    runtime, built = use_fake_runtime(monkeypatch)
+    monkeypatch.setattr(definitions, "build_request_decider", build_decider)
+    monkeypatch.setattr("task_plan.app.configure_task_entry", lambda **_: submit)
+    definitions.configure_agents_entry()
+
+    assert receive(request) == OutgoingResponse(request_id=request.request_id, reply="你好！")
+    assert forwarded == []
+    assert receive(request) is receipt
+    assert forwarded == [replace(request, agent_ref=CLI_AGENT)]
+    assert decisions == [request.payload.text, request.payload.text]
+    assert builds == [("test-model", "测试提示词 {literal}\n")]
+    assert runtime.inputs == built == []
+
+
+def test_unusable_agent_decision_skips_task_planning(monkeypatch):
+    from agents import definitions
+    from agents.decision import AgentDecisionError
+    from agents.entry import receive
+
+    def invalid_decision(_):
+        raise AgentDecisionError("Agent 未返回有效的请求决策。")
+
+    def submit(_):
+        pytest.fail("决策无效时不能进入任务规划。")
+
+    monkeypatch.setattr(definitions, "build_request_decider", lambda *args, **kwargs: RunnableLambda(invalid_decision))
+    monkeypatch.setattr("task_plan.app.configure_task_entry", lambda **_: submit)
+    definitions.configure_agents_entry()
+
+    with pytest.raises(AgentDecisionError, match="有效的请求决策"):
+        receive(make_request())
 
 
 def test_hand_off_executes_the_agent_with_the_published_plan(monkeypatch):

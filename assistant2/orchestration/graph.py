@@ -1,13 +1,14 @@
 """组织整项任务的单次派发，并验收执行端返回的结果。"""
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Literal, TypedDict
 from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import TypeAdapter
 
-from common.contracts import PlanRef
+from common.contracts import OutgoingResponse, PlanRef
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import Task, TaskPlan
 
@@ -55,8 +56,6 @@ def _route_prepared_order(state: ExecutionState) -> Literal["dispatch", "__end__
 
 def _accept_result(state: ExecutionState) -> dict[str, object]:
     result = state["run_result"]
-    if result.run_id != state["run_id"]:
-        return {"status": "failed", "reason": "执行结果的 Run 标识不匹配。", "reply": None}
     if result.status != "completed":
         return {"status": result.status, "reason": result.reason, "reply": None}
     if not result.output or not result.output.strip():
@@ -65,14 +64,28 @@ def _accept_result(state: ExecutionState) -> dict[str, object]:
 
 
 def build_execution_graph(
-    run_work_order: Callable[[WorkOrder], RunResult],
+    receive_harness: Callable[[IncomingRequest[object]], OutgoingResponse],
 ) -> StateGraph[ExecutionState, None, ExecutionInput, ExecutionOutput]:
     """装配编排图，执行端由调用方注入。"""
 
     def dispatch(state: ExecutionState) -> dict[str, RunResult]:
-        # 检查点中的普通数据先恢复成工作单，再交给执行端。
+        # 工作单落盘后才补到请求中，跨层仍传一份请求和一份响应。
         order = _work_order_adapter.validate_python(state["work_order"])
-        return {"run_result": run_work_order(order)}
+        request = replace(state["request"], work_order=order)
+        response = receive_harness(request)
+        status = response.execution_status
+        if response.request_id != request.request_id:
+            reason = "执行结果的请求标识不匹配。"
+        elif response.planning != order.plan_ref:
+            reason = "执行结果的计划引用不匹配。"
+        elif response.run_id != order.run_id:
+            reason = "执行结果的 Run 标识不匹配。"
+        elif status not in ("completed", "waiting", "failed"):
+            reason = "执行结果缺少有效状态。"
+        else:
+            return {"run_result": RunResult(order.run_id, status, output=response.reply, reason=response.execution_reason)}
+
+        return {"run_result": RunResult(order.run_id, "failed", reason=reason)}
 
     graph = StateGraph(ExecutionState, input_schema=ExecutionInput, output_schema=ExecutionOutput)
     graph.add_node("prepare", _prepare)

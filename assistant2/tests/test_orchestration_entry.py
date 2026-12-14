@@ -6,7 +6,6 @@ from threading import Barrier, Event
 import pytest
 
 from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef
-from orchestration.contracts import RunResult
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import PatchSubmission, PlanningScope, Task, TaskPlan
 from task_plan.repository import SqliteTaskPlanRepository, SubmissionKey, TaskNotAccessibleError
@@ -37,11 +36,18 @@ def published_request(tmp_path):
     return request, repository, tmp_path / "orchestration" / "state.sqlite3"
 
 
-def entry(repository, db_path, run_work_order):
+def entry(repository, db_path, receive_harness):
     from orchestration.app import configure_orchestration_entry
 
     return configure_orchestration_entry(
-        get_task=repository.get_task, get_plan=repository.get_plan, run_work_order=run_work_order, db_path=db_path,
+        get_task=repository.get_task, get_plan=repository.get_plan, receive_harness=receive_harness, db_path=db_path,
+    )
+
+
+def harness_response(request, *, status="completed", reply="周报正文", reason=None):
+    return OutgoingResponse(
+        request_id=request.request_id, planning=request.planning, run_id=request.work_order.run_id,
+        execution_status=status, reply=reply, execution_reason=reason,
     )
 
 
@@ -57,11 +63,11 @@ def test_archived_plan_version_and_principal_are_checked(published_request):
     assert published.plan.ref == PlanRef("weekly-report", 2)
     orders = []
 
-    def run_work_order(order):
-        orders.append(order)
-        return RunResult(order.run_id, "completed", output="这是周报正文。")
+    def receive_harness(request):
+        orders.append(request.work_order)
+        return harness_response(request, reply="这是周报正文。")
 
-    receive = entry(repository, db_path, run_work_order)
+    receive = entry(repository, db_path, receive_harness)
     with pytest.raises(TaskNotAccessibleError):
         receive(replace(request, principal_id="local:84"))
     with pytest.raises(ValueError, match="任务绑定不一致"):
@@ -76,7 +82,7 @@ def test_archived_plan_version_and_principal_are_checked(published_request):
     assert order.agent_ref == request.agent_ref
     assert order.acceptance_criteria == ("标明资料缺口",)
     assert response == OutgoingResponse(
-        request_id=request.request_id, planning=order.plan_ref, reply="这是周报正文。",
+        request_id=request.request_id, planning=order.plan_ref, run_id=order.run_id, reply="这是周报正文。",
         execution_status="completed", execution_reason="自由文本验收条件尚未独立核验。",
     )
 
@@ -84,18 +90,18 @@ def test_archived_plan_version_and_principal_are_checked(published_request):
 @pytest.mark.parametrize("status", ["completed", "failed", "waiting"])
 def test_terminal_response_replays_after_reopen(published_request, status):
     request, repository, db_path = published_request
+    orders = []
 
-    def run_work_order(order):
-        return RunResult(order.run_id, status, output="周报正文", reason="执行端已返回。")
+    def receive_harness(request):
+        orders.append(request.work_order)
+        return harness_response(request, status=status, reason="执行端已返回。")
 
-    original = entry(repository, db_path, run_work_order)(request)
+    original = entry(repository, db_path, receive_harness)(request)
+    replay = entry(repository, db_path, receive_harness)(request)
 
-    def unexpected_dispatch(_):
-        pytest.fail("重投应复用已经保存的响应")
-
-    replay = entry(repository, db_path, unexpected_dispatch)(request)
-
+    order, = orders
     assert db_path.is_file()
+    assert original.run_id == order.run_id
     assert original.execution_status == status
     assert replay == original
 
@@ -107,14 +113,14 @@ def test_concurrent_submission_dispatches_once(published_request):
     release = Event()
     orders = []
 
-    def run_work_order(order):
-        orders.append(order)
+    def receive_harness(request):
+        orders.append(request.work_order)
         dispatched.set()
         assert release.wait(timeout=10)
-        return RunResult(order.run_id, "completed", output="周报正文")
+        return harness_response(request)
 
     def submit():
-        receive = entry(repository, db_path, run_work_order)
+        receive = entry(repository, db_path, receive_harness)
         start.wait(timeout=5)
         return receive(request)
 
@@ -127,23 +133,30 @@ def test_concurrent_submission_dispatches_once(published_request):
                 pytest.fail("收到并发提交后没有派发工作单")
             done, _ = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
             waiting, = done
-            assert waiting.result().execution_status == "waiting"
+            pending_response = waiting.result()
+            assert pending_response.execution_status == "waiting"
+            # 并发请求可能先读到派发记录，再由首个请求保存 Run。
+            assert pending_response.run_id in (None, orders[0].run_id)
+            active = entry(repository, db_path, receive_harness)(request)
+            assert active.execution_status == "waiting"
+            assert active.run_id == orders[0].run_id
         finally:
             release.set()
         completed = next(future.result(timeout=5) for future in pending if future is not waiting)
 
     assert len(orders) == 1
     assert completed.execution_status == "completed"
-    assert entry(repository, db_path, run_work_order)(request) == completed
+    assert completed.run_id == orders[0].run_id
+    assert entry(repository, db_path, receive_harness)(request) == completed
     assert len(orders) == 1
 
 
 def test_unconfirmed_run_is_not_redispatched_after_reopen(published_request):
     request, repository, db_path = published_request
-    orders = []
+    run_ids = []
 
-    def interrupted(order):
-        orders.append(order)
+    def interrupted(request):
+        run_ids.append(request.work_order.run_id)
         raise RuntimeError("执行端中断，结果未知")
 
     with pytest.raises(RuntimeError, match="结果未知"):
@@ -151,12 +164,32 @@ def test_unconfirmed_run_is_not_redispatched_after_reopen(published_request):
 
     pending = entry(repository, db_path, interrupted)(request)
 
-    assert len(orders) == 1
+    run_id, = run_ids
     assert pending.request_id == request.request_id
     assert pending.planning == request.planning
+    assert pending.run_id == run_id
     assert pending.execution_status == "waiting"
     assert "待核对" in pending.execution_reason
     assert pending.reply is None
+
+
+def test_claim_without_checkpoint_returns_waiting_without_run_id(published_request):
+    from orchestration.checkpoints import claim_execution, execution_thread_id, open_checkpoints
+
+    request, repository, db_path = published_request
+    thread_id = execution_thread_id(request.principal_id, request.request_id, request.planning)
+    with open_checkpoints(db_path) as checkpointer:
+        assert claim_execution(checkpointer.conn, thread_id, request.payload.text)
+
+    def unexpected_dispatch(_):
+        pytest.fail("已有派发记录的请求不能派发第二次")
+
+    pending = entry(repository, db_path, unexpected_dispatch)(request)
+
+    assert pending.request_id == request.request_id
+    assert pending.planning == request.planning
+    assert pending.execution_status == "waiting"
+    assert pending.run_id is None
 
 
 def test_invalid_plan_input_does_not_create_database(published_request):
@@ -176,11 +209,11 @@ def test_changed_text_cannot_reuse_the_same_execution(published_request):
     request, repository, db_path = published_request
     orders = []
 
-    def run_work_order(order):
-        orders.append(order)
-        return RunResult(order.run_id, "completed", output="周报正文")
+    def receive_harness(request):
+        orders.append(request.work_order)
+        return harness_response(request)
 
-    receive = entry(repository, db_path, run_work_order)
+    receive = entry(repository, db_path, receive_harness)
     receive(request)
 
     with pytest.raises(ValueError, match="请求标识与原执行内容冲突"):
@@ -196,7 +229,7 @@ def test_environment_can_override_default_database_path(published_request, monke
     receive = configure_orchestration_entry(
         get_task=repository.get_task,
         get_plan=repository.get_plan,
-        run_work_order=lambda order: RunResult(order.run_id, "completed", output="周报正文"),
+        receive_harness=harness_response,
     )
 
     assert not db_path.parent.exists()

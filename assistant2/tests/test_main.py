@@ -1,5 +1,6 @@
 from dataclasses import replace
 from io import StringIO
+from itertools import repeat
 import json
 import os
 from pathlib import Path
@@ -76,35 +77,48 @@ def plan_response(*, invalid=False):
     }
 
 
-def use_fake_models(monkeypatch, *planner_replies, agent_error=None):
-    """用假的规划模型和假的 Deep Agent 替换真实调用，并记录它们收到的参数。"""
-    captured = {"clients": [], "agent_builds": [], "agent_inputs": [], "methods": [], "prompts": []}
-    replies = iter(planner_replies)
+def use_fake_planner(monkeypatch, *planner_replies, decisions=None):
+    from agents.decision import RequestDecision
+
+    captured = {"clients": [], "methods": [], "prompts": [], "decision_prompts": []}
+    plans = iter(planner_replies)
+    routes = repeat({"kind": "plan"}) if decisions is None else iter(decisions)
 
     class Model:
         def with_structured_output(self, schema, *, method):
-            captured["methods"].append(method)
+            is_decision = schema is RequestDecision
+            if not is_decision:
+                captured["methods"].append(method)
+            prompts, replies = (captured["decision_prompts"], routes) if is_decision else (captured["prompts"], plans)
 
-            def plan(prompt):
-                captured["prompts"].append(prompt.to_string())
+            def respond(prompt):
+                prompts.append(prompt.to_string())
                 reply = next(replies)
                 if isinstance(reply, BaseException):
                     raise reply
                 return schema.model_validate(reply)
 
-            return RunnableLambda(plan)
+            return RunnableLambda(respond)
+
+    monkeypatch.setenv("MODEL_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "agents.definitions.builder.ChatOpenAI", lambda **kwargs: captured["clients"].append(kwargs) or Model()
+    )
+    return captured
+
+
+def use_fake_models(monkeypatch, *planner_replies, agent_error=None, agent_reply="这是本周周报正文。", decisions=None):
+    """用假的规划模型和假的 Deep Agent 替换真实调用，并记录它们收到的参数。"""
+    captured = use_fake_planner(monkeypatch, *planner_replies, decisions=decisions)
+    captured.update(agent_builds=[], agent_inputs=[])
 
     class Agent:
         def invoke(self, messages, config=None):
             captured["agent_inputs"].append(messages)
             if agent_error is not None:
                 raise agent_error
-            return {"messages": [AIMessage(content="这是本周周报正文。")]}
+            return {"messages": [AIMessage(content=agent_reply)]}
 
-    monkeypatch.setenv("MODEL_API_KEY", "test-key")
-    monkeypatch.setattr(
-        "agents.definitions.builder.ChatOpenAI", lambda **kwargs: captured["clients"].append(kwargs) or Model()
-    )
     monkeypatch.setattr(
         "agents.definitions.builder.create_deep_agent",
         lambda **kwargs: captured["agent_builds"].append(kwargs) or Agent(),
@@ -113,58 +127,70 @@ def use_fake_models(monkeypatch, *planner_replies, agent_error=None):
 
 
 @pytest.fixture
-def injected_orchestration(agent_settings, task_db, tmp_path, monkeypatch):
+def configure_orchestrated_cli(agent_settings, task_db, tmp_path, monkeypatch):
     from agents.definitions import build_planning_model, configure_agents_entry, load_agents
     from orchestration.app import configure_orchestration_entry
-    from orchestration.contracts import RunResult
     from perception.cli import session
     from task_plan.app import configure_task_entry
 
     catalog, routes = load_agents(agent_settings)
     orchestration_db = tmp_path / "orchestration" / "state.sqlite3"
-    trace = {"task_plan": [], "orchestration": [], "work_orders": [], "cli": []}
+    trace = {"task_plan": [], "orchestration": [], "harness": [], "cli": []}
     format_response = session.format_outgoing_response
 
-    def run_work_order(order):
-        trace["work_orders"].append(order)
-        return RunResult(order.run_id, "completed", output="这是编排执行替身返回的周报正文。")
+    def configure(receive_harness):
+        def observe_harness(request):
+            trace["harness"].append(request)
+            return receive_harness(request)
 
-    def make_plan_receiver(repository):
-        receive = configure_orchestration_entry(
-            get_task=repository.get_task, get_plan=repository.get_plan,
-            run_work_order=run_work_order, db_path=orchestration_db,
+        def make_plan_receiver(repository):
+            receive = configure_orchestration_entry(
+                get_task=repository.get_task, get_plan=repository.get_plan,
+                receive_harness=observe_harness, db_path=orchestration_db,
+            )
+
+            def observe_orchestration(request):
+                response = receive(request)
+                trace["orchestration"].append((request, response))
+                return response
+
+            return observe_orchestration
+
+        receive_task = configure_task_entry(
+            catalog=catalog, db_path=task_db, make_plan_receiver=make_plan_receiver,
+            make_model=lambda ref: build_planning_model(catalog, agent_settings, ref),
         )
 
-        def observe_orchestration(request):
-            response = receive(request)
-            trace["orchestration"].append((request, response))
+        def observe_task(request):
+            response = receive_task(request)
+            trace["task_plan"].append((request, response))
             return response
 
-        return observe_orchestration
+        def observe_cli(response):
+            trace["cli"].append(response)
+            return format_response(response)
 
-    receive_task = configure_task_entry(
-        catalog=catalog, db_path=task_db, make_plan_receiver=make_plan_receiver,
-        make_model=lambda ref: build_planning_model(catalog, agent_settings, ref),
-    )
+        configure_agents_entry(path=agent_settings, submit=observe_task)
+        monkeypatch.setattr(session, "format_outgoing_response", observe_cli)
+        return trace, routes["cli"], orchestration_db
 
-    def observe_task(request):
-        response = receive_task(request)
-        trace["task_plan"].append((request, response))
-        return response
-
-    def observe_cli(response):
-        trace["cli"].append(response)
-        return format_response(response)
-
-    configure_agents_entry(path=agent_settings, submit=observe_task)
-    monkeypatch.setattr(session, "format_outgoing_response", observe_cli)
-    return trace, routes["cli"], orchestration_db
+    return configure
 
 
-def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_orchestration, monkeypatch, capsys):
-    from common.contracts import OutgoingResponse, PlanRef
+@pytest.fixture
+def injected_orchestration(configure_orchestrated_cli):
+    from common.contracts import OutgoingResponse
 
-    trace, configured_agent, orchestration_db = injected_orchestration
+    def receive_harness(request):
+        return OutgoingResponse(
+            request_id=request.request_id, planning=request.planning, run_id=request.work_order.run_id,
+            execution_status="completed", reply="这是编排执行替身返回的周报正文。",
+        )
+
+    return configure_orchestrated_cli(receive_harness)
+
+
+def weekly_plan_response():
     plan = plan_response()
     nodes = plan["draft"]["nodes"]
     nodes[0]["inputs"] = [{"kind": "request", "ref": "text"}]
@@ -175,7 +201,14 @@ def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_or
         "output": {"kind": "report", "description": "已核对的周报"},
         "acceptance_criteria": ["结论可追溯"],
     })
-    captured = use_fake_models(monkeypatch, plan)
+    return plan
+
+
+def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_orchestration, monkeypatch, capsys):
+    from common.contracts import OutgoingResponse, PlanRef
+
+    trace, configured_agent, orchestration_db = injected_orchestration
+    captured = use_fake_models(monkeypatch, weekly_plan_response())
     text = "周一发布了计划，请写本周周报。"
     monkeypatch.setattr(sys, "stdin", StringIO(f"{text}\n"))
 
@@ -184,7 +217,8 @@ def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_or
     (bound, task_response), = trace["task_plan"]
     (planned, orchestration_response), = trace["orchestration"]
     rendered, = trace["cli"]
-    order, = trace["work_orders"]
+    dispatched, = trace["harness"]
+    order = dispatched.work_order
     assert isinstance(orchestration_response, OutgoingResponse)
     assert rendered is task_response is orchestration_response
     assert bound.source == "cli"
@@ -194,7 +228,9 @@ def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_or
     assert bound.planning is None
     assert isinstance(planned.planning, PlanRef)
     assert planned == replace(bound, planning=orchestration_response.planning)
+    assert dispatched == replace(planned, work_order=order)
     assert orchestration_response.request_id == bound.request_id
+    assert orchestration_response.run_id == order.run_id
     assert order.agent_ref == configured_agent
     assert order.plan_ref == planned.planning
     assert order.inputs == (("用户原始请求", text),)
@@ -231,7 +267,7 @@ def test_main_requests_more_information_before_orchestration(injected_orchestrat
     assert bound.agent_ref == configured_agent
     assert task_response.planning == NeedsInput(question)
     assert rendered is task_response
-    assert trace["orchestration"] == trace["work_orders"] == []
+    assert trace["orchestration"] == trace["harness"] == []
     assert captured["agent_builds"] == []
     assert not task_db.exists()
     assert not orchestration_db.exists()
@@ -240,26 +276,117 @@ def test_main_requests_more_information_before_orchestration(injected_orchestrat
     assert question in output.out
 
 
-def test_main_publishes_the_plan_and_prints_the_agent_reply(agent_settings, task_db, monkeypatch, capsys):
+@pytest.fixture
+def cli_with_real_harness(configure_orchestrated_cli, prepared_deep_agent, monkeypatch):
+    from fake_model import tool_call
+    from harness.app import configure_harness_entry
+
+    prepared = prepared_deep_agent([
+        tool_call("read_file", {"file_path": "/skills/harness-test/records.md"}, "read-weekly-records"),
+        AIMessage(content="本周完成编排验收。"),
+    ])
+    registered_agents = {prepared.ref: prepared.graph}
+    lookups = []
+
+    def get_built_agent(ref):
+        lookups.append(ref)
+        return registered_agents[ref]
+
+    def unexpected_build(*args, **kwargs):
+        pytest.fail("CLI 执行期间不应重新构建已经准备好的 Agent。")
+
+    monkeypatch.setattr("agents.definitions.build_agent", unexpected_build)
+    receive_harness = configure_harness_entry(get_built_agent=get_built_agent)
+    trace, configured_agent, orchestration_db = configure_orchestrated_cli(receive_harness)
+    assert prepared.ref == configured_agent
+    return trace, prepared, lookups, orchestration_db
+
+
+def test_main_runs_three_step_weekly_plan_through_real_harness(cli_with_real_harness, monkeypatch, capsys):
+    from langchain_core.messages import ToolMessage
+
+    trace, prepared, lookups, orchestration_db = cli_with_real_harness
+    use_fake_planner(monkeypatch, weekly_plan_response())
+    monkeypatch.setattr(sys, "stdin", StringIO("请写本周周报。\n"))
+
+    run_main()
+
+    (bound, task_response), = trace["task_plan"]
+    (planned, orchestrated), = trace["orchestration"]
+    dispatched, = trace["harness"]
+    rendered, = trace["cli"]
+    (_, config, _), = prepared.calls
+    order = dispatched.work_order
+    assert dispatched == replace(planned, work_order=order)
+    assert rendered is task_response is orchestrated
+    assert lookups == [prepared.ref]
+    assert bound.agent_ref == order.agent_ref == prepared.ref
+    assert [node["node_id"] for node in json.loads(order.plan)["nodes"]] == ["collect", "draft", "review"]
+    assert orchestrated.request_id == bound.request_id
+    assert orchestrated.planning == order.plan_ref
+    assert config["configurable"]["thread_id"] == orchestrated.run_id == order.run_id
+    assert orchestrated.execution_status == "completed"
+    assert orchestrated.reply == "本周完成编排验收。"
+    _, second_turn = prepared.model.model_inputs
+    assert any(isinstance(message, ToolMessage) and message.tool_call_id == "read-weekly-records" for message in second_turn)
+    assert "task" not in prepared.model.bound_tools
+    assert orchestration_db.is_file()
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert "本周完成编排验收。" in output.out
+
+
+def test_main_stops_before_real_harness_when_more_information_is_needed(
+    cli_with_real_harness, task_db, monkeypatch, capsys,
+):
+    from common.contracts import NeedsInput
+
+    trace, prepared, lookups, orchestration_db = cli_with_real_harness
+    question = "本周工作记录在哪里？"
+    use_fake_planner(monkeypatch, {"kind": "needs_input", "question": question})
+    monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
+
+    run_main()
+
+    (_, task_response), = trace["task_plan"]
+    rendered, = trace["cli"]
+    assert rendered is task_response
+    assert rendered.planning == NeedsInput(question)
+    assert trace["orchestration"] == trace["harness"] == []
+    assert lookups == prepared.calls == []
+    assert not task_db.exists()
+    assert not orchestration_db.exists()
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert question in output.out
+
+
+def test_main_plans_a_task_that_begins_with_a_greeting(agent_settings, task_db, monkeypatch, capsys):
     from common.contracts import AgentRef, PlanRef
     from task_plan.repository import SqliteTaskPlanRepository
     import re
 
     captured = use_fake_models(monkeypatch, plan_response())
-    monkeypatch.setattr(sys, "stdin", StringIO("写一下本周的周报\n"))
+    request_text = "你好，帮我写周报"
+    monkeypatch.setattr(sys, "stdin", StringIO(f"{request_text}\n"))
 
     run_main()
 
-    # 两个模型客户端都由 Agent 层构建：Planner 的关闭自动重试，Deep Agent 的保持默认重试。
+    # 决策和 Planner 关闭客户端自动重试，Deep Agent 保持默认重试。
     assert captured["clients"] == [
+        {"model": "test-model", "base_url": "https://api.deepseek.com", "api_key": "test-key", "max_retries": 0},
         {"model": "test-model", "base_url": "https://api.deepseek.com", "api_key": "test-key", "max_retries": 0},
         {"model": "test-model", "base_url": "https://api.deepseek.com", "api_key": "test-key"},
     ]
     assert captured["methods"] == ["function_calling"]
+    decision_prompt, = captured["decision_prompts"]
+    planner_prompt, = captured["prompts"]
+    assert decision_prompt.endswith(f"Human: {request_text}")
+    assert planner_prompt.endswith(f"Human: {request_text}")
     # Deep Agent 按登记的提示词构建一次，并收到按计划拼出的工作指令。
     assert [build["system_prompt"] for build in captured["agent_builds"]] == ["测试提示词 {literal}\n"]
     instruction = captured["agent_inputs"][0]["messages"][0]["content"]
-    assert "写一下本周的周报" in instruction
+    assert request_text in instruction
     assert "整理工作记录" in instruction and "写周报" in instruction
     output = capsys.readouterr()
     match = re.search(r"任务 (\S+) 的计划 v1 已准备。\n这是本周周报正文。", output.out)
@@ -269,6 +396,87 @@ def test_main_publishes_the_plan_and_prints_the_agent_reply(agent_settings, task
     owner = f"local:{os.geteuid()}"
     assert repo.get_task(owner, match[1]).agent_ref == AgentRef("cli-assistant", "v1")
     assert [node.node_id for node in repo.get_plan(owner, PlanRef(match[1], 1)).nodes] == ["collect", "draft"]
+
+
+@pytest.mark.parametrize(("request_text", "reply"), [
+    ("hi", "你好！"),
+    ("你能帮我做什么？", "我可以帮你分析问题和整理信息。"),
+])
+def test_main_replies_directly_when_the_agent_chooses_no_plan(agent_settings, task_db, monkeypatch, capsys, request_text, reply):
+    captured = use_fake_models(monkeypatch, decisions=[{"kind": "reply", "reply": reply}])
+    monkeypatch.setattr(sys, "stdin", StringIO(f"{request_text}\n"))
+
+    run_main()
+
+    decision_prompt, = captured["decision_prompts"]
+    assert decision_prompt.endswith(f"Human: {request_text}")
+    assert len(captured["clients"]) == 1
+    assert captured["prompts"] == captured["agent_builds"] == captured["agent_inputs"] == []
+    assert not task_db.parent.exists()
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out == f"感知层 CLI 已启动\n> {reply}\n> "
+
+
+def test_main_reports_an_unusable_decision_without_creating_a_task(agent_settings, task_db, monkeypatch, capsys):
+    captured = use_fake_models(monkeypatch, decisions=[{"kind": "reply", "reply": ""}])
+    monkeypatch.setattr(sys, "stdin", StringIO("hi\n"))
+
+    run_main()
+
+    assert len(captured["decision_prompts"]) == 1
+    assert captured["prompts"] == captured["agent_builds"] == []
+    assert not task_db.parent.exists()
+    output = capsys.readouterr()
+    assert "Agent 未返回有效的请求决策" in output.err
+
+
+@pytest.mark.parametrize(("request_text", "reply", "reported_ref"), [
+    pytest.param("hi", "Hi! How's it going?", "text", id="hi"),
+    pytest.param("hi", "Hi! How's it going?", "hi", id="hi-written-as-reference"),
+    pytest.param("你好", "你好，很高兴见到你。", "原始消息", id="greeting-with-model-label"),
+    pytest.param("什么是回文？", "正着读和倒着读都一样的文字叫回文。", "text", id="direct-question"),
+])
+def test_main_prints_the_agent_reply_from_a_single_chat_node(
+    agent_settings, task_db, monkeypatch, capsys, request_text, reply, reported_ref,
+):
+    import re
+
+    from common.contracts import PlanRef
+    from task_plan.repository import SqliteTaskPlanRepository
+
+    decision = {
+        "kind": "plan",
+        "draft": {
+            "objective": "回应本次对话",
+            "acceptance_criteria": ["针对本次输入自然回复"],
+            "nodes": [{
+                "node_id": "reply",
+                "objective": "直接回应用户",
+                "inputs": [{"kind": "request", "ref": reported_ref}],
+                "output": {"kind": "text", "description": "对话回复"},
+                "acceptance_criteria": ["贴合对话语境"],
+            }],
+        },
+    }
+    captured = use_fake_models(monkeypatch, decision, decision, agent_reply=reply)
+    monkeypatch.setattr(sys, "stdin", StringIO(f"{request_text}\n"))
+
+    run_main()
+
+    output = capsys.readouterr()
+    assert output.err == ""
+    prompt, = captured["prompts"]
+    assert prompt.endswith(f"Human: {request_text}")
+    agent_input, = captured["agent_inputs"]
+    assert request_text in agent_input["messages"][0]["content"]
+    match = re.search(r"任务 (\S+) 的计划 v1 已准备。", output.out)
+    assert match and reply in output.out
+    saved = SqliteTaskPlanRepository(task_db).get_plan(f"local:{os.geteuid()}", PlanRef(match[1], 1))
+    (node,) = saved.nodes
+    assert node.node_id == "reply"
+    assert node.depends_on == ()
+    assert [(reference.kind, reference.ref) for reference in node.inputs] == [("request", "text")]
 
 
 @pytest.mark.parametrize("corrected", [True, False])

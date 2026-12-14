@@ -14,6 +14,8 @@ def format_outgoing_response(response: OutgoingResponse) -> str:
     planning = response.planning
     if isinstance(planning, NeedsInput):
         return planning.question
+    if planning is None and response.execution_status is None and response.reply and response.reply.strip():
+        return response.reply
     if not isinstance(planning, PlanRef):
         raise ValueError("响应缺少规划结果。")
     plan_label = f"任务 {planning.task_id} 的计划 v{planning.version}"

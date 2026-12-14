@@ -109,6 +109,21 @@ def test_planner_returns_a_clarifying_question(planning_context):
     assert len(model.prompts) == 1
 
 
+@pytest.mark.parametrize("request_text", ["hi", "你好", "什么是回文？", "你好，帮我写周报"])
+def test_planner_prompt_distinguishes_direct_chat_from_task_work(planning_context, weekly_draft, request_text):
+    model = StructuredModel(lambda: {"kind": "plan", "draft": weekly_draft})
+    request = replace(planning_context.request, payload=CliPayload(text=request_text))
+    context = replace(planning_context, request=request)
+
+    build_planner(model, method="function_calling").invoke(context)
+
+    prompt, = model.prompts
+    assert "只生成一个文本回复节点" in prompt
+    assert "如果问候后包含明确任务，按实际任务规划" in prompt
+    assert "仅当用户已提出实际任务且缺少安排必要步骤的信息时" in prompt
+    assert prompt.endswith(f"Human: {request_text}")
+
+
 @pytest.mark.parametrize("invalid_decision", [
     {"kind": "plan"},
     {"kind": "needs_input", "question": "  "},

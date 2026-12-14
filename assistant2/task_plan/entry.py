@@ -12,7 +12,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from common.contracts import AgentRef, NeedsInput, PlanRef
 from perception.inputs import CliPayload, IncomingRequest
 
-from .contracts import PatchSubmission, PlanDraft, ScopeResolver, Task, TaskPlan
+from .contracts import InputRef, PatchSubmission, PlanDraft, ScopeResolver, Task, TaskPlan
 from .planner import PlanningContext, PlanningDecision, PlanningError
 from .repository import PublishedPlan, SqliteTaskPlanRepository, SubmissionKey
 from .validation import PlanValidationError, validate_plan
@@ -56,8 +56,19 @@ def _validated_draft(
     if decision.draft is None:
         raise PlanningError("invalid_output")
     draft = decision.draft
-    validate_plan(draft.nodes, draft.acceptance_criteria, context.scope)
-    return draft
+
+    # CLI 请求只有一个可引用的字段。模型生成的 request 引用统一绑定到原始正文。
+    nodes = []
+    for node in draft.nodes:
+        inputs = tuple(
+            InputRef(kind="request", ref="text") if input_ref.kind == "request" else input_ref
+            for input_ref in node.inputs
+        )
+        nodes.append(node.model_copy(update={"inputs": inputs}))
+
+    normalized_nodes = tuple(nodes)
+    validate_plan(normalized_nodes, draft.acceptance_criteria, context.scope)
+    return draft.model_copy(update={"nodes": normalized_nodes})
 
 
 def _plan_with_recovery(

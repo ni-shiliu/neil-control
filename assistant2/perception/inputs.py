@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar
 
-from common.contracts import AgentRef, NeedsInput, PlanRef
+from common.contracts import AgentRef, NeedsInput, PlanRef, WorkOrder
 
 
 Payload = TypeVar("Payload", covariant=True)
@@ -28,3 +28,5 @@ class IncomingRequest(Generic[Payload]):
     payload: Payload
     agent_ref: AgentRef | None = None
     planning: PlanRef | NeedsInput | None = None
+    # 编排派发时附上完整工作单，原始请求内容保留在 payload 中。
+    work_order: WorkOrder | None = None

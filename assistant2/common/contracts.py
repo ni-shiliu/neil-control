@@ -32,6 +32,21 @@ class NeedsInput:
 
 
 @dataclass(frozen=True)
+class WorkOrder:
+    """编排生成并交给 Harness 执行的完整工作单。"""
+
+    principal_id: str
+    plan_ref: PlanRef
+    run_id: str
+    agent_ref: AgentRef
+    objective: str
+    constraints: tuple[str, ...]
+    inputs: tuple[tuple[str, str], ...]
+    plan: str
+    acceptance_criteria: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class OutgoingResponse:
     """携带规划结果与可选的执行结果，沿调用链逐层上行。"""
 
@@ -41,3 +56,5 @@ class OutgoingResponse:
     reply: str | None = None
     execution_status: Literal["completed", "waiting", "failed"] | None = None
     execution_reason: str | None = None
+    # 有执行记录时，供编排核对本次运行的关联标识。
+    run_id: str | None = None

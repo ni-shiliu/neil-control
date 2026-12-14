@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 import json
 
@@ -5,7 +6,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
-from common.contracts import AgentRef, PlanRef
+from common.contracts import AgentRef, OutgoingResponse, PlanRef
 from orchestration.contracts import RunResult
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import InputRef, PlanNode, StepOutput, Task, TaskPlan
@@ -45,13 +46,19 @@ def test_graph_dispatches_three_step_plan_as_one_work_order(graph_input):
 
     received = []
 
-    def run_work_order(order):
-        received.append(order)
-        return RunResult(run_id=order.run_id, status="completed", output="周一完成发布。")
+    def receive_harness(request):
+        received.append(request)
+        return OutgoingResponse(
+            request_id=request.request_id, planning=request.planning, run_id=request.work_order.run_id,
+            execution_status="completed", reply="周一完成发布。",
+        )
 
-    result = build_execution_graph(run_work_order).compile().invoke(graph_input)
+    result = build_execution_graph(receive_harness=receive_harness).compile().invoke(graph_input)
 
-    order, = received
+    request, = received
+    order = request.work_order
+    assert replace(request, work_order=None) == graph_input["request"]
+    assert graph_input["request"].work_order is None
     assert order.agent_ref == AgentRef("cli-assistant", "v1")
     assert order.plan_ref == PlanRef("weekly-report", 2)
     assert order.objective == "完成周报"
@@ -81,19 +88,23 @@ def test_single_step_uses_the_same_graph_and_checks_in_before_dispatch(graph_inp
     config = {"configurable": {"thread_id": "weekly-report-execution"}}
     received = []
 
-    def run_work_order(order):
+    def receive_harness(request):
+        order = request.work_order
         checkpoint = graph.get_state(config)
         assert checkpoint.values["run_id"] == order.run_id
         assert checkpoint.values["work_order"]["run_id"] == order.run_id
         assert order.inputs == (("用户原始请求", "周一完成发布，请写本周周报。"),)
         received.append(order)
-        return RunResult(run_id=order.run_id, status="completed", output="工作记录已整理。")
+        return OutgoingResponse(
+            request_id=request.request_id, planning=request.planning, run_id=order.run_id,
+            execution_status="completed", reply="工作记录已整理。",
+        )
 
     serde = JsonPlusSerializer(allowed_msgpack_modules=[
         (record.__module__, record.__name__)
         for record in (IncomingRequest, CliPayload, AgentRef, PlanRef, Task, TaskPlan, RunResult)
     ])
-    graph = build_execution_graph(run_work_order).compile(checkpointer=InMemorySaver(serde=serde))
+    graph = build_execution_graph(receive_harness=receive_harness).compile(checkpointer=InMemorySaver(serde=serde))
 
     result = graph.invoke(graph_input, config, durability="sync")
 
@@ -102,30 +113,64 @@ def test_single_step_uses_the_same_graph_and_checks_in_before_dispatch(graph_inp
     assert result["reply"] == "工作记录已整理。"
 
 
-@pytest.mark.parametrize(("reported", "output", "reason", "run_id", "expected", "expected_reason"), [
-    ("waiting", "部分正文", "需要确认记录", None, "waiting", "需要确认记录"),
-    ("failed", "部分正文", "执行端已结束", None, "failed", "执行端已结束"),
-    ("completed", " \n", None, None, "failed", "执行结果缺少有效正文。"),
-    ("completed", None, None, None, "failed", "执行结果缺少有效正文。"),
-    ("completed", "另一条回复", None, "another-run", "failed", "执行结果的 Run 标识不匹配。"),
+@pytest.mark.parametrize(("reported", "output", "reason", "expected", "expected_reason"), [
+    ("waiting", "部分正文", "需要确认记录", "waiting", "需要确认记录"),
+    ("failed", "部分正文", "执行端已结束", "failed", "执行端已结束"),
+    ("completed", " \n", None, "failed", "执行结果缺少有效正文。"),
+    ("completed", None, None, "failed", "执行结果缺少有效正文。"),
 ])
 def test_graph_maps_waiting_and_invalid_run_results(
-    graph_input, reported, output, reason, run_id, expected, expected_reason,
+    graph_input, reported, output, reason, expected, expected_reason,
 ):
     from orchestration.graph import build_execution_graph
 
     calls = []
 
-    def run_work_order(order):
+    def receive_harness(request):
+        order = request.work_order
         calls.append(order)
-        return RunResult(run_id or order.run_id, reported, output=output, reason=reason)
+        return OutgoingResponse(
+            request_id=request.request_id, planning=request.planning, run_id=order.run_id,
+            execution_status=reported, reply=output, execution_reason=reason,
+        )
 
-    result = build_execution_graph(run_work_order).compile().invoke(graph_input)
+    result = build_execution_graph(receive_harness=receive_harness).compile().invoke(graph_input)
 
     order, = calls
     assert result["plan_ref"] == order.plan_ref
     assert result["run_id"] == order.run_id
     assert result["status"] == expected
+    assert result["reason"] == expected_reason
+    assert result["reply"] is None
+
+
+@pytest.mark.parametrize(("changes", "expected_reason"), [
+    pytest.param({"request_id": "another-request"}, "执行结果的请求标识不匹配。", id="request-id"),
+    pytest.param({"planning": PlanRef("weekly-report", 3)}, "执行结果的计划引用不匹配。", id="plan-ref"),
+    pytest.param({"run_id": "another-run"}, "执行结果的 Run 标识不匹配。", id="run-id"),
+    pytest.param({"run_id": None}, "执行结果的 Run 标识不匹配。", id="missing-run-id"),
+    pytest.param({"execution_status": None}, "执行结果缺少有效状态。", id="missing-status"),
+    pytest.param({"execution_status": "running"}, "执行结果缺少有效状态。", id="unknown-status"),
+])
+def test_graph_rejects_harness_response_with_invalid_binding_or_status(graph_input, changes, expected_reason):
+    from orchestration.graph import build_execution_graph
+
+    dispatched = []
+
+    def receive_harness(request):
+        dispatched.append(request.work_order)
+        response = OutgoingResponse(
+            request_id=request.request_id, planning=request.planning, run_id=request.work_order.run_id,
+            execution_status="completed", reply="正文", execution_reason="执行端返回的原因",
+        )
+        return replace(response, **changes)
+
+    result = build_execution_graph(receive_harness=receive_harness).compile().invoke(graph_input)
+
+    order, = dispatched
+    assert result["run_id"] == order.run_id
+    assert result["plan_ref"] == order.plan_ref
+    assert result["status"] == "failed"
     assert result["reason"] == expected_reason
     assert result["reply"] is None
 
@@ -141,7 +186,7 @@ def test_graph_waits_for_a_required_source_before_dispatch(graph_input):
     def unexpected_dispatch(_):
         pytest.fail("缺少资料源时不应派发工作单")
 
-    result = build_execution_graph(unexpected_dispatch).compile().invoke(graph_input)
+    result = build_execution_graph(receive_harness=unexpected_dispatch).compile().invoke(graph_input)
 
     assert result == {
         "plan_ref": plan.ref,
