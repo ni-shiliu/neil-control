@@ -8,9 +8,9 @@ from pydantic import PrivateAttr
 class FakeModel(fake_chat_models.GenericFakeChatModel):
     """按给定顺序回复，并记录绑定过的工具名和每次收到的消息数量。"""
 
-    _bound_tools: PrivateAttr[list[str]] = PrivateAttr(default_factory=list)
-    _first_messages: PrivateAttr[list[Any]] = PrivateAttr(default_factory=list)
-    _message_counts: PrivateAttr[list[int]] = PrivateAttr(default_factory=list)
+    _bound_tools: list[str] = PrivateAttr(default_factory=list)
+    _first_messages: list[Any] = PrivateAttr(default_factory=list)
+    _message_counts: list[int] = PrivateAttr(default_factory=list)
 
     @property
     def bound_tools(self) -> list[str]:

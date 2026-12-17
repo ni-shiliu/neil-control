@@ -51,7 +51,21 @@ def test_blank_input_does_not_reach_dispatch(monkeypatch, capsys):
     assert received == ["继续"]
     captured = capsys.readouterr()
     assert "已接收" in captured.out
-    assert "CLI 输入不能为空" in captured.err
+    assert not captured.err
+
+
+def test_cli_preserves_paths_and_slashes_inside_chat(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", StringIO("  /Users/me/file  \n请查看 /Users/me/file\n1\n/resum\n"))
+    received = []
+
+    def dispatch(cli_input):
+        received.append(cli_input.text)
+        return "已接收"
+
+    run_cli(build_cli_adapter(principal_id="local:42"), dispatch=dispatch)
+
+    assert received == ["  /Users/me/file  ", "请查看 /Users/me/file", "1"]
+    assert "未知命令 /resum" in capsys.readouterr().err
 
 
 def test_prints_a_submission_error_and_accepts_the_next_input(monkeypatch, capsys):

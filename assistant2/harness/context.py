@@ -6,8 +6,7 @@ from common.contracts import AgentRef, PlanRef, WorkOrder
 from perception.inputs import IncomingRequest
 
 
-def prepare_run(request: IncomingRequest[object]) -> tuple[WorkOrder, HumanMessage]:
-    """返回已校验的整份工作单和一条执行消息。"""
+def validate_order(request: IncomingRequest[object]) -> WorkOrder:
     order = request.work_order
     if not isinstance(order, WorkOrder):
         raise ValueError("Harness 执行请求需要完整的工作单。")
@@ -24,6 +23,12 @@ def prepare_run(request: IncomingRequest[object]) -> tuple[WorkOrder, HumanMessa
         or request.planning != order.plan_ref
     ):
         raise ValueError("执行请求与工作单的绑定不一致。")
+    return order
+
+
+def prepare_run(request: IncomingRequest[object]) -> tuple[WorkOrder, HumanMessage]:
+    """返回已校验的整份工作单和一条执行消息。"""
+    order = validate_order(request)
 
     constraints = "\n".join(f"- {constraint}" for constraint in order.constraints)
     inputs = "\n".join(f"- {name}：{value}" for name, value in order.inputs)

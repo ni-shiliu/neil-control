@@ -1,25 +1,25 @@
 """从已登记的配置构建 Deep Agents 运行实例。"""
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
-from deepagents import create_deep_agent
+from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, create_deep_agent, register_harness_profile
+from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.backends.local_shell import LocalShellBackend
+from langchain.agents.middleware import AgentMiddleware
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import ValidationError
 
 from agents.definition import AgentDefinition, ModelConfig
 from agents.environment import ShellAccess, load_environment
-from agents.model_config import PARAMETER_ALIASES, resolve_api_key
+from agents.model_config import ModelClientConfigurationError, PARAMETER_ALIASES, resolve_api_key
 from agents.skill_sources import build_skill_backend, skill_directories
 
 # 本文件位于 assistant2/agents/definitions/ 下，向上四级是仓库根目录。
 WORK_DIR = Path(__file__).resolve().parents[3]
-
-
-class ModelClientConfigurationError(ValueError):
-    """模型客户端无法接受登记的配置。"""
 
 
 def _model_error_field(error: ValidationError, config: ModelConfig) -> str:
@@ -71,10 +71,17 @@ def build_model_client(definition: AgentDefinition, *, max_retries: int | None =
         ) from None
 
 
-def build_agent(definition: AgentDefinition, *, system_prompt: str, shell_access: ShellAccess, model=None):
+def build_agent(definition: AgentDefinition, *, system_prompt: str, shell_access: ShellAccess, model=None,
+                checkpointer: BaseCheckpointSaver | None = None, memory_middleware: Sequence[AgentMiddleware] = (),
+                single_agent: bool = False):
     """使用同一版本的模型配置和提示词构建 Agent。"""
     if model is None:
         model = build_model_client(definition)
+    if single_agent and isinstance(model, ChatOpenAI):
+        # 现有模型使用 OpenAI 兼容客户端。按精确模型名排除通用子 Agent，保留请求中的模型标识。
+        register_harness_profile(f"openai:{model.model_name}", HarnessProfile(
+            general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
+        ))
 
     directories = skill_directories()
     default = None
@@ -87,12 +94,21 @@ def build_agent(definition: AgentDefinition, *, system_prompt: str, shell_access
         options["skills"] = [mount for mount, _ in directories]
     if shell_access is ShellAccess.CONFIRM:
         options["interrupt_on"] = {"execute": True}
+    backend = build_skill_backend(directories, default=default)
+    if memory_middleware:
+        from memory.execution import RUN_ARTIFACTS_ROOT, RunMemoryContext
+
+        options["middleware"] = memory_middleware
+        options["context_schema"] = RunMemoryContext
+        # 摘要与大工具结果的引用只指向当前 Run 的图文件状态，包括启用了本地工具时。
+        backend = CompositeBackend(default=backend.default, routes={**backend.routes, f"{RUN_ARTIFACTS_ROOT}/": StateBackend()},
+                                   artifacts_root=RUN_ARTIFACTS_ROOT)
 
     return create_deep_agent(
         model=model,
         system_prompt=system_prompt,
         name=definition.ref.agent_id,
-        backend=build_skill_backend(directories, default=default),
-        checkpointer=InMemorySaver(),
+        backend=backend,
+        checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
         **options,
     )

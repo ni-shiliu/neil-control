@@ -1,11 +1,33 @@
 """将 Deep Agent 图的返回状态映射为上行响应。"""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 from langchain_core.messages import AIMessage
+from langgraph.types import Interrupt
 
 from common.contracts import OutgoingResponse, PlanRef
+
+
+@dataclass(frozen=True)
+class ApprovalBatch:
+    approval_id: str
+    actions: tuple[dict, ...]
+
+
+def approval_batch(interrupts: tuple[Interrupt, ...]) -> ApprovalBatch | None:
+    if len(interrupts) != 1:
+        return None
+    (pause,) = interrupts
+    payload = pause.value
+    actions = payload.get("action_requests") if isinstance(payload, dict) else None
+    if not isinstance(actions, list) or not actions or not all(
+        isinstance(action, dict) and action.get("name") == "execute" and isinstance(action.get("args"), dict)
+        for action in actions
+    ):
+        return None
+    return ApprovalBatch(pause.id, tuple(actions))
 
 
 def to_outgoing_response(

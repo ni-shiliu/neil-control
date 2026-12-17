@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 import httpx
-from langchain_core.exceptions import ModelRefusalError, OutputParserException
+from langchain_core.exceptions import ContextOverflowError, ModelRefusalError, OutputParserException
 from langchain_core.language_models import BaseChatModel
+from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from openai import (
@@ -22,6 +23,9 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import PlanDraft, PlanningScope
 
+if TYPE_CHECKING:
+    from memory.context import PreparedContext
+
 
 @dataclass(frozen=True)
 class PlanningContext:
@@ -29,6 +33,7 @@ class PlanningContext:
     scope: PlanningScope
     received_at_local: datetime
     validation_feedback: str | None = None
+    memory: "PreparedContext | None" = None
 
 
 class PlanningDecision(BaseModel):
@@ -86,23 +91,35 @@ _PROMPT = ChatPromptTemplate.from_messages([
 ])
 
 
+def planning_prompt(context: PlanningContext) -> ChatPromptValue:
+    prompt = _PROMPT.format_prompt(
+        request_text=context.request.payload.text, received_at_local=context.received_at_local.isoformat(),
+        scope=context.scope.model_dump_json(), validation_feedback=context.validation_feedback or "无",
+    )
+    if context.memory is None:
+        return prompt
+    if context.memory.text != context.request.payload.text:
+        raise ValueError("规划上下文与请求原文不一致。")
+    # 规划提示拥有固定职责。会话片段单独附加，最后一条消息始终是原文。
+    system, request = prompt.messages
+    return ChatPromptValue(messages=[system, *context.memory.model_messages()[1:-1], request])
+
+
 def build_planner(model: BaseChatModel, *, method: str) -> Runnable[PlanningContext, PlanningDecision]:
     try:
         # 结构化输出方式由应用按供应商选择，模型只需返回规划决定的字段。
-        chain = _PROMPT | model.with_structured_output(PlanningDecision, method=method)
+        structured = model.with_structured_output(PlanningDecision, method=method)
     except (NotImplementedError, OpenAIError, ValueError) as error:
         raise PlanningError("unavailable") from None
 
     def plan(context: PlanningContext, config: RunnableConfig) -> PlanningDecision:
-        inputs = {
-            "request_text": context.request.payload.text,
-            "received_at_local": context.received_at_local.isoformat(),
-            "scope": context.scope.model_dump_json(),
-            "validation_feedback": context.validation_feedback or "无",
-        }
         # 每次只调用一次规划链，额外调用的预算由创建入口管理。
         try:
-            return PlanningDecision.model_validate(chain.invoke(inputs, config=config))
+            return PlanningDecision.model_validate(structured.invoke(planning_prompt(context), config=config))
+        except ContextOverflowError:
+            if context.memory is not None:
+                raise
+            raise PlanningError("unavailable") from None
         except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, APIConnectionError):
             raise PlanningError("transient") from None
         except APIStatusError as error:

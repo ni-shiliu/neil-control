@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="514" viewBox="0 0 1040 514" role="img" aria-labelledby="title desc" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
+  <title id="title">Claude Code 的记忆作用域与加载时机</title>
+  <desc id="desc">对照显式指令、自动记忆、会话记录和子 Agent 记忆的存储维度、加载时机和使用范围。</desc>
+  <defs>
+    <style>
+      .title { font-size: 29px; font-weight: 700; fill: #172e45; }
+      .heading { font-size: 15px; font-weight: 700; fill: #35516a; }
+      .label { font-size: 17px; font-weight: 700; fill: #172e45; }
+      .detail { font-size: 14px; fill: #374e66; }
+      .arrow { stroke: #496680; stroke-width: 1.6; }
+      .row { fill: #fff; stroke: #cbd8e5; }
+      .source { fill: #e9f1f9; }
+      .memory { fill: #eaf3ee; }
+    </style>
+  </defs>
+  <rect width="1040" height="514" rx="20" fill="#f7f9fc"/>
+  <text x="38" y="51" class="title">Claude Code 的记忆作用域与加载时机</text>
+  <text x="54" y="91" class="heading">磁盘上的数据</text>
+  <text x="402" y="91" class="heading">加载时机</text>
+  <text x="746" y="91" class="heading">使用范围</text>
+
+  <g>
+    <rect x="37" y="105" width="966" height="84" rx="12" class="row"/>
+    <rect x="38" y="106" width="295" height="82" rx="11" class="source"/>
+    <text x="54" y="134" class="label">显式指令</text>
+    <text x="54" y="156" class="detail">CLAUDE.md、CLAUDE.local.md</text>
+    <text x="54" y="175" class="detail">及 .claude/rules/</text>
+    <path d="M347 147 H377" class="arrow"/>
+    <path d="M377 143 L385 147 L377 151 Z" fill="#496680"/>
+    <text x="402" y="143" class="label">启动注入常驻指令</text>
+    <text x="402" y="167" class="detail">规则可以限定到目录或匹配路径</text>
+    <path d="M690 147 H720" class="arrow"/>
+    <path d="M720 143 L728 147 L720 151 Z" fill="#496680"/>
+    <text x="746" y="143" class="label">四种作用域</text>
+    <text x="746" y="167" class="detail">组织、用户、项目、项目内个人</text>
+  </g>
+
+  <g>
+    <rect x="37" y="200" width="966" height="84" rx="12" class="row"/>
+    <rect x="38" y="201" width="295" height="82" rx="11" class="memory"/>
+    <text x="54" y="232" class="label">Auto Memory</text>
+    <text x="54" y="258" class="detail">memory/ 下的索引和 Markdown 笔记</text>
+    <path d="M347 242 H377" class="arrow"/>
+    <path d="M377 238 L385 242 L377 246 Z" fill="#496680"/>
+    <text x="402" y="229" class="label">启动加载 MEMORY.md 的开头</text>
+    <text x="402" y="252" class="detail">200 行或 25 KB，先到哪个取哪个</text>
+    <text x="402" y="271" class="detail">用到主题时再读取笔记内容</text>
+    <path d="M690 242 H720" class="arrow"/>
+    <path d="M720 238 L728 242 L720 246 Z" fill="#496680"/>
+    <text x="746" y="238" class="label">跨会话与工作树</text>
+    <text x="746" y="262" class="detail">默认按 Git 仓库共享</text>
+  </g>
+
+  <g>
+    <rect x="37" y="295" width="966" height="84" rx="12" class="row"/>
+    <rect x="38" y="296" width="295" height="82" rx="11" class="source"/>
+    <text x="54" y="327" class="label">会话记录</text>
+    <text x="54" y="353" class="detail">按工作目录与会话 ID 保存 JSONL</text>
+    <path d="M347 337 H377" class="arrow"/>
+    <path d="M377 333 L385 337 L377 341 Z" fill="#496680"/>
+    <text x="402" y="333" class="label">恢复时读取有效历史</text>
+    <text x="402" y="357" class="detail">消息、工具交互和适用的摘要</text>
+    <path d="M690 337 H720" class="arrow"/>
+    <path d="M720 333 L728 337 L720 341 Z" fill="#496680"/>
+    <text x="746" y="333" class="label">续接指定会话</text>
+    <text x="746" y="357" class="detail">也可用原有历史开新分支</text>
+  </g>
+
+  <g>
+    <rect x="37" y="390" width="966" height="84" rx="12" class="row"/>
+    <rect x="38" y="391" width="295" height="82" rx="11" class="memory"/>
+    <text x="54" y="422" class="label">子 Agent 持久记忆</text>
+    <text x="54" y="448" class="detail">按 Agent 名称与所选作用域存放</text>
+    <path d="M347 432 H377" class="arrow"/>
+    <path d="M377 428 L385 432 L377 436 Z" fill="#496680"/>
+    <text x="402" y="428" class="label">子 Agent 启动时注入索引</text>
+    <text x="402" y="452" class="detail">同样受 200 行或 25 KB 限制</text>
+    <path d="M690 432 H720" class="arrow"/>
+    <path d="M720 428 L728 432 L720 436 Z" fill="#496680"/>
+    <text x="746" y="428" class="label">三种可选作用域</text>
+    <text x="746" y="452" class="detail">user、project、local</text>
+  </g>
+</svg>

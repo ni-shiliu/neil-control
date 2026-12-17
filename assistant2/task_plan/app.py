@@ -5,15 +5,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 
 from agents.catalog import AgentCatalog
 from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef
 from perception.inputs import IncomingRequest
 
 from .contracts import PlanningScope, ScopeItem, ScopeResolver
-from .entry import build_task_submit
-from .planner import build_planner
+from .entry import MemoryContext, PrepareMemory, UsageForRequest, build_task_submit
+from .planner import PlanningContext, PlanningDecision, build_planner
 from .repository import SqliteTaskPlanRepository
 
 # 首版默认数据路径与可覆盖它的环境变量。
@@ -21,7 +21,7 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / ".data" / "task_plan.sql
 DB_PATH_ENV = "TASK_PLAN_DB_PATH"
 
 
-def _resolve_db_path(db_path: Path | None) -> Path:
+def resolve_db_path(db_path: Path | None = None) -> Path:
     if db_path is not None:
         return db_path
     configured = os.environ.get(DB_PATH_ENV)
@@ -48,6 +48,9 @@ def configure_task_entry(
     make_model: Callable[[AgentRef], BaseChatModel],
     db_path: Path | None = None,
     resolve_scope: ScopeResolver | None = None,
+    memory_context: MemoryContext | None = None,
+    usage_for_request: UsageForRequest | None = None,
+    prepare_memory: PrepareMemory | None = None,
     make_plan_receiver: Callable[
         [SqliteTaskPlanRepository], Callable[[IncomingRequest[object]], OutgoingResponse]
     ] | None = None,
@@ -57,7 +60,7 @@ def configure_task_entry(
     相邻上游传入同一份 Agent 配置快照，以及按版本构建模型客户端的函数；
     本层不构建任何模型客户端。
     """
-    repository = SqliteTaskPlanRepository(_resolve_db_path(db_path))
+    repository = SqliteTaskPlanRepository(resolve_db_path(db_path))
     # 编排接收函数在装配时获取仓储，实际交接时只接收已规划请求。
     receive_plan = make_plan_receiver(repository) if make_plan_receiver is not None else None
     scope_resolver = resolve_scope if resolve_scope is not None else _catalog_scope(catalog)
@@ -65,9 +68,18 @@ def configure_task_entry(
     entries: dict[AgentRef, Runnable] = {}
 
     def entry_for(agent_ref: AgentRef) -> Runnable:
-        # DeepSeek Chat Completions 目前使用函数调用的结构化输出方式。
-        planner = build_planner(make_model(agent_ref), method="function_calling")
-        return build_task_submit(repository, planner=planner, resolve_scope=scope_resolver)
+        planner: Runnable[PlanningContext, PlanningDecision] | None = None
+
+        def plan(context: PlanningContext, config: RunnableConfig) -> PlanningDecision:
+            nonlocal planner
+            if planner is None:
+                # 查过原回执后才需要模型客户端。DeepSeek 通过函数调用返回结构化草案。
+                planner = build_planner(make_model(agent_ref), method="function_calling")
+            return planner.invoke(context, config=config)
+
+        return build_task_submit(repository, planner=RunnableLambda(plan), resolve_scope=scope_resolver,
+                                 memory_context=memory_context, usage_for_request=usage_for_request,
+                                 prepare_memory=prepare_memory)
 
     def receive(bound_request: IncomingRequest[object]) -> OutgoingResponse:
         # 相邻上游只补齐 agent_ref；这里按版本取规划入口并补齐 planning。

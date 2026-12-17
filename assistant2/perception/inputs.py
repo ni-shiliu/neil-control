@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar
 
-from common.contracts import AgentRef, NeedsInput, PlanRef, WorkOrder
+from common.contracts import AgentRef, NeedsInput, PlanRef, RunApproval, WorkOrder
 
 
 Payload = TypeVar("Payload", covariant=True)
@@ -30,3 +30,6 @@ class IncomingRequest(Generic[Payload]):
     planning: PlanRef | NeedsInput | None = None
     # 编排派发时附上完整工作单，原始请求内容保留在 payload 中。
     work_order: WorkOrder | None = None
+    # 只在启用会话记忆的入口由调用方提供，旧入口沿用空值。
+    thread_id: str | None = None
+    approval: RunApproval | None = None

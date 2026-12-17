@@ -21,14 +21,17 @@ def task_db(tmp_path, monkeypatch):
     return path
 
 
-def run_main():
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "main.py"), run_name="__main__")
+def run_legacy_cli():
+    from perception.app import run
+
+    run()
 
 
 def test_main_starts_without_sending_any_input(task_db):
     # 不发送任何输入，这样启动测试不会触发模型调用。
     project_dir = Path(__file__).resolve().parent.parent
-    env = dict(os.environ, LANGSMITH_TRACING="false", PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, LANGSMITH_TRACING="false", PYTHONDONTWRITEBYTECODE="1", SHELL_ACCESS="off",
+               ASSISTANT2_MEMORY_DATA_ROOT=str(task_db.parent.parent / "memory-data"))
 
     completed = subprocess.run(
         [sys.executable, "main.py"],
@@ -46,7 +49,10 @@ def test_main_starts_without_sending_any_input(task_db):
     assert not task_db.parent.exists()
 
 
-def test_main_exits_cleanly_when_interrupted_at_prompt(monkeypatch, capsys):
+def test_main_exits_cleanly_when_interrupted_at_prompt(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("ASSISTANT2_MEMORY_DATA_ROOT", str(tmp_path / "memory-data"))
+    monkeypatch.setenv("SHELL_ACCESS", "off")
+
     def interrupt(prompt):
         assert prompt == "> "
         raise KeyboardInterrupt
@@ -54,7 +60,7 @@ def test_main_exits_cleanly_when_interrupted_at_prompt(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", interrupt)
 
     with pytest.raises(SystemExit) as exit_status:
-        run_main()
+        runpy.run_path(str(Path(__file__).resolve().parents[1] / "main.py"), run_name="__main__")
 
     assert exit_status.value.code == 130
     output = capsys.readouterr()
@@ -204,7 +210,7 @@ def weekly_plan_response():
     return plan
 
 
-def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_orchestration, monkeypatch, capsys):
+def test_legacy_cli_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_orchestration, monkeypatch, capsys):
     from common.contracts import OutgoingResponse, PlanRef
 
     trace, configured_agent, orchestration_db = injected_orchestration
@@ -212,7 +218,7 @@ def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_or
     text = "周一发布了计划，请写本周周报。"
     monkeypatch.setattr(sys, "stdin", StringIO(f"{text}\n"))
 
-    run_main()
+    run_legacy_cli()
 
     (bound, task_response), = trace["task_plan"]
     (planned, orchestration_response), = trace["orchestration"]
@@ -252,7 +258,7 @@ def test_main_dispatches_one_work_order_for_a_three_step_weekly_plan(injected_or
     assert "这是编排执行替身返回的周报正文。" in output.out
 
 
-def test_main_requests_more_information_before_orchestration(injected_orchestration, task_db, monkeypatch, capsys):
+def test_legacy_cli_requests_more_information_before_orchestration(injected_orchestration, task_db, monkeypatch, capsys):
     from common.contracts import NeedsInput
 
     trace, configured_agent, orchestration_db = injected_orchestration
@@ -260,7 +266,7 @@ def test_main_requests_more_information_before_orchestration(injected_orchestrat
     captured = use_fake_models(monkeypatch, {"kind": "needs_input", "question": question})
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    run_main()
+    run_legacy_cli()
 
     (bound, task_response), = trace["task_plan"]
     rendered, = trace["cli"]
@@ -302,14 +308,14 @@ def cli_with_real_harness(configure_orchestrated_cli, prepared_deep_agent, monke
     return trace, prepared, lookups, orchestration_db
 
 
-def test_main_runs_three_step_weekly_plan_through_real_harness(cli_with_real_harness, monkeypatch, capsys):
+def test_legacy_cli_runs_three_step_weekly_plan_through_real_harness(cli_with_real_harness, monkeypatch, capsys):
     from langchain_core.messages import ToolMessage
 
     trace, prepared, lookups, orchestration_db = cli_with_real_harness
     use_fake_planner(monkeypatch, weekly_plan_response())
     monkeypatch.setattr(sys, "stdin", StringIO("请写本周周报。\n"))
 
-    run_main()
+    run_legacy_cli()
 
     (bound, task_response), = trace["task_plan"]
     (planned, orchestrated), = trace["orchestration"]
@@ -336,7 +342,7 @@ def test_main_runs_three_step_weekly_plan_through_real_harness(cli_with_real_har
     assert "本周完成编排验收。" in output.out
 
 
-def test_main_stops_before_real_harness_when_more_information_is_needed(
+def test_legacy_cli_stops_before_real_harness_when_more_information_is_needed(
     cli_with_real_harness, task_db, monkeypatch, capsys,
 ):
     from common.contracts import NeedsInput
@@ -346,7 +352,7 @@ def test_main_stops_before_real_harness_when_more_information_is_needed(
     use_fake_planner(monkeypatch, {"kind": "needs_input", "question": question})
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    run_main()
+    run_legacy_cli()
 
     (_, task_response), = trace["task_plan"]
     rendered, = trace["cli"]
@@ -361,7 +367,7 @@ def test_main_stops_before_real_harness_when_more_information_is_needed(
     assert question in output.out
 
 
-def test_main_plans_a_task_that_begins_with_a_greeting(agent_settings, task_db, monkeypatch, capsys):
+def test_legacy_cli_plans_a_task_that_begins_with_a_greeting(agent_settings, task_db, monkeypatch, capsys):
     from common.contracts import AgentRef, PlanRef
     from task_plan.repository import SqliteTaskPlanRepository
     import re
@@ -370,7 +376,7 @@ def test_main_plans_a_task_that_begins_with_a_greeting(agent_settings, task_db, 
     request_text = "你好，帮我写周报"
     monkeypatch.setattr(sys, "stdin", StringIO(f"{request_text}\n"))
 
-    run_main()
+    run_legacy_cli()
 
     # 决策和 Planner 关闭客户端自动重试，Deep Agent 保持默认重试。
     assert captured["clients"] == [
@@ -402,11 +408,11 @@ def test_main_plans_a_task_that_begins_with_a_greeting(agent_settings, task_db, 
     ("hi", "你好！"),
     ("你能帮我做什么？", "我可以帮你分析问题和整理信息。"),
 ])
-def test_main_replies_directly_when_the_agent_chooses_no_plan(agent_settings, task_db, monkeypatch, capsys, request_text, reply):
+def test_legacy_cli_replies_directly_when_the_agent_chooses_no_plan(agent_settings, task_db, monkeypatch, capsys, request_text, reply):
     captured = use_fake_models(monkeypatch, decisions=[{"kind": "reply", "reply": reply}])
     monkeypatch.setattr(sys, "stdin", StringIO(f"{request_text}\n"))
 
-    run_main()
+    run_legacy_cli()
 
     decision_prompt, = captured["decision_prompts"]
     assert decision_prompt.endswith(f"Human: {request_text}")
@@ -418,11 +424,11 @@ def test_main_replies_directly_when_the_agent_chooses_no_plan(agent_settings, ta
     assert output.out == f"感知层 CLI 已启动\n> {reply}\n> "
 
 
-def test_main_reports_an_unusable_decision_without_creating_a_task(agent_settings, task_db, monkeypatch, capsys):
+def test_legacy_cli_reports_an_unusable_decision_without_creating_a_task(agent_settings, task_db, monkeypatch, capsys):
     captured = use_fake_models(monkeypatch, decisions=[{"kind": "reply", "reply": ""}])
     monkeypatch.setattr(sys, "stdin", StringIO("hi\n"))
 
-    run_main()
+    run_legacy_cli()
 
     assert len(captured["decision_prompts"]) == 1
     assert captured["prompts"] == captured["agent_builds"] == []
@@ -437,7 +443,7 @@ def test_main_reports_an_unusable_decision_without_creating_a_task(agent_setting
     pytest.param("你好", "你好，很高兴见到你。", "原始消息", id="greeting-with-model-label"),
     pytest.param("什么是回文？", "正着读和倒着读都一样的文字叫回文。", "text", id="direct-question"),
 ])
-def test_main_prints_the_agent_reply_from_a_single_chat_node(
+def test_legacy_cli_prints_the_agent_reply_from_a_single_chat_node(
     agent_settings, task_db, monkeypatch, capsys, request_text, reply, reported_ref,
 ):
     import re
@@ -462,7 +468,7 @@ def test_main_prints_the_agent_reply_from_a_single_chat_node(
     captured = use_fake_models(monkeypatch, decision, decision, agent_reply=reply)
     monkeypatch.setattr(sys, "stdin", StringIO(f"{request_text}\n"))
 
-    run_main()
+    run_legacy_cli()
 
     output = capsys.readouterr()
     assert output.err == ""
@@ -480,11 +486,11 @@ def test_main_prints_the_agent_reply_from_a_single_chat_node(
 
 
 @pytest.mark.parametrize("corrected", [True, False])
-def test_main_only_prints_the_final_planning_result(agent_settings, task_db, monkeypatch, capsys, corrected):
+def test_legacy_cli_only_prints_the_final_planning_result(agent_settings, task_db, monkeypatch, capsys, corrected):
     use_fake_models(monkeypatch, plan_response(invalid=True), plan_response(invalid=not corrected))
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    run_main()
+    run_legacy_cli()
 
     output = capsys.readouterr()
     if corrected:
@@ -496,11 +502,11 @@ def test_main_only_prints_the_final_planning_result(agent_settings, task_db, mon
         assert not task_db.parent.exists()
 
 
-def test_main_reports_a_planning_question_without_running_the_agent(agent_settings, task_db, monkeypatch, capsys):
+def test_legacy_cli_reports_a_planning_question_without_running_the_agent(agent_settings, task_db, monkeypatch, capsys):
     captured = use_fake_models(monkeypatch, {"kind": "needs_input", "question": "周报资料在哪里？"})
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    run_main()
+    run_legacy_cli()
 
     output = capsys.readouterr()
     assert "周报资料在哪里？" in output.out
@@ -510,34 +516,32 @@ def test_main_reports_a_planning_question_without_running_the_agent(agent_settin
     assert not task_db.parent.exists()
 
 
-def test_main_interrupts_planning_without_creating_storage(agent_settings, task_db, monkeypatch, capsys):
+def test_legacy_cli_interrupts_planning_without_creating_storage(agent_settings, task_db, monkeypatch, capsys):
     use_fake_models(monkeypatch, KeyboardInterrupt())
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    with pytest.raises(SystemExit) as exit_status:
-        run_main()
+    with pytest.raises(KeyboardInterrupt):
+        run_legacy_cli()
 
-    assert exit_status.value.code == 130
     assert capsys.readouterr().err == ""
     assert not task_db.parent.exists()
 
 
-def test_main_interrupts_execution_with_exit_code_130(agent_settings, task_db, monkeypatch, capsys):
+def test_legacy_cli_propagates_execution_interrupt(agent_settings, task_db, monkeypatch, capsys):
     use_fake_models(monkeypatch, plan_response(), agent_error=KeyboardInterrupt())
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    with pytest.raises(SystemExit) as exit_status:
-        run_main()
+    with pytest.raises(KeyboardInterrupt):
+        run_legacy_cli()
 
-    assert exit_status.value.code == 130
     assert capsys.readouterr().err == ""
 
 
-def test_main_reports_an_agent_failure_once_and_keeps_the_plan(agent_settings, task_db, monkeypatch, capsys):
+def test_legacy_cli_reports_an_agent_failure_once_and_keeps_the_plan(agent_settings, task_db, monkeypatch, capsys):
     use_fake_models(monkeypatch, plan_response(), agent_error=RuntimeError("执行失败"))
     monkeypatch.setattr(sys, "stdin", StringIO("写周报\n"))
 
-    run_main()
+    run_legacy_cli()
 
     output = capsys.readouterr()
     assert output.err.count("提交失败") == 1
@@ -557,14 +561,14 @@ def test_task_layer_does_not_build_model_clients():
     assert "agents.definitions.builder" not in source
 
 
-def test_main_reports_an_invalid_route_before_building(agent_settings, monkeypatch, capsys):
+def test_legacy_cli_reports_an_invalid_route_before_building(agent_settings, monkeypatch, capsys):
     content = agent_settings.read_text(encoding="utf-8")
     agent_settings.write_text(content.replace('"version": "v1"', '"version": "private-route-value"'), encoding="utf-8")
     captured = []
     monkeypatch.setattr("agents.definitions.builder.ChatOpenAI", lambda **kwargs: captured.append(kwargs))
     monkeypatch.setattr(sys, "stdin", StringIO("你好\n"))
 
-    run_main()
+    run_legacy_cli()
 
     output = capsys.readouterr()
     assert "提交失败：" in output.err
@@ -575,7 +579,7 @@ def test_main_reports_an_invalid_route_before_building(agent_settings, monkeypat
     assert captured == []
 
 
-def test_main_reports_model_validation_without_echoing_the_value(agent_settings, monkeypatch, capsys):
+def test_legacy_cli_reports_model_validation_without_echoing_the_value(agent_settings, monkeypatch, capsys):
     class ModelArguments(BaseModel):
         temperature: float
 
@@ -586,7 +590,7 @@ def test_main_reports_model_validation_without_echoing_the_value(agent_settings,
     monkeypatch.setattr("agents.definitions.builder.ChatOpenAI", ModelArguments)
     monkeypatch.setattr(sys, "stdin", StringIO("你好\n"))
 
-    run_main()
+    run_legacy_cli()
 
     output = capsys.readouterr()
     assert "提交失败：" in output.err

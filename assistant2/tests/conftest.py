@@ -67,23 +67,33 @@ def prepared_deep_agent(agent_settings, tmp_path, monkeypatch, single_agent_test
     monkeypatch.setattr(builder, "skill_directories", lambda: [("/skills/harness-test/", records_dir)])
     monkeypatch.setattr(builder, "WORK_DIR", tmp_path)
 
-    def prepare(replies, *, shell_access=ShellAccess.OFF):
+    def prepare(replies, *, shell_access=ShellAccess.OFF, checkpointer=None, execution_memory=None):
         catalog, routes = load_agents(agent_settings)
         ref = routes["cli"]
         definition = catalog.get(ref)
         prompt = catalog.get_prompt(definition.prompt_ref)
         model = RecordingModel(model_name=single_agent_test_model_name, messages=iter(replies))
-        graph = builder.build_agent(definition, system_prompt=prompt.text, shell_access=shell_access, model=model)
+        memory_options = {} if execution_memory is None else {
+            "checkpointer": checkpointer, "memory_middleware": execution_memory.middleware(model),
+        }
+        graph = builder.build_agent(definition, system_prompt=prompt.text, shell_access=shell_access, model=model,
+                                    **memory_options)
         invoke = graph.invoke
         calls = []
+        invoke_options = []
 
-        def observe(graph_input, *, config):
-            state = invoke(graph_input, config=config)
-            calls.append((graph_input, config, state))
-            return state
+        def observe(graph_input, *, config, **kwargs):
+            invoke_options.append(kwargs)
+            state = None
+            try:
+                state = invoke(graph_input, config=config, **kwargs)
+                return state
+            finally:
+                calls.append((graph_input, config, state))
 
         monkeypatch.setattr(graph, "invoke", observe)
-        return SimpleNamespace(ref=ref, graph=graph, model=model, calls=calls)
+        return SimpleNamespace(ref=ref, graph=graph, model=model, calls=calls,
+                               invoke_options=invoke_options, records_dir=records_dir)
 
     return prepare
 

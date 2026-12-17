@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="465" viewBox="0 0 1000 465" role="img" aria-labelledby="title desc" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
+  <title id="title">LangChain 与 LangGraph 的记忆链路</title>
+  <desc id="desc">短期记忆按 thread_id 保存图状态，供同一线程恢复。长期记忆通过 Store 按命名空间与键保存，可由不同线程访问。</desc>
+  <defs>
+    <style>
+      .title { font-size: 30px; font-weight: 700; fill: #172e45; }
+      .lane-title { font-size: 18px; font-weight: 700; fill: #244059; }
+      .card-title { font-size: 18px; font-weight: 700; fill: #172e45; }
+      .detail { font-size: 14px; fill: #374e66; }
+      .edge { font-size: 11px; fill: #374e66; }
+      .session { fill: #e9f1f9; stroke: #c9d9e9; }
+      .memory { fill: #eaf3ee; stroke: #c3ddcf; }
+      .card { fill: #fff; stroke: #c5d2df; }
+      .connector { stroke: #4b627b; stroke-width: 1.6; }
+    </style>
+  </defs>
+  <rect width="1000" height="465" rx="20" fill="#f7f9fc"/>
+  <text x="35" y="47" class="title">LangChain 与 LangGraph 的记忆链路</text>
+
+  <g>
+    <rect x="27" y="74" width="946" height="160" rx="17" class="session"/>
+    <text x="46" y="104" class="lane-title">线程内状态</text>
+    <rect x="46" y="121" width="264" height="95" rx="11" class="card"/>
+    <text x="62" y="151" class="card-title">同一会话的输入</text>
+    <text x="62" y="176" class="detail">每次调用传入 thread_id</text>
+    <text x="62" y="197" class="detail">图继续处理该线程</text>
+    <rect x="368" y="121" width="264" height="95" rx="11" class="card"/>
+    <text x="384" y="151" class="card-title">Checkpointer</text>
+    <text x="384" y="176" class="detail">按 thread_id 保存图状态</text>
+    <text x="384" y="197" class="detail">消息及其他运行字段</text>
+    <rect x="690" y="121" width="264" height="95" rx="11" class="card"/>
+    <text x="706" y="151" class="card-title">下一回合读取状态</text>
+    <text x="706" y="176" class="detail">长历史可以裁剪或摘要</text>
+    <text x="706" y="197" class="detail">检查点后端决定持久性</text>
+    <path d="M 310 175 H 365" class="connector"/>
+    <path d="M 358 170 L 366 175 L 358 180 Z" fill="#4b627b"/>
+    <text x="339" y="163" class="edge" text-anchor="middle">保存状态</text>
+    <path d="M 632 175 H 687" class="connector"/>
+    <path d="M 680 170 L 688 175 L 680 180 Z" fill="#4b627b"/>
+    <text x="661" y="163" class="edge" text-anchor="middle">按线程取回</text>
+  </g>
+
+  <g>
+    <rect x="27" y="251" width="946" height="160" rx="17" class="memory"/>
+    <text x="46" y="281" class="lane-title">跨线程记忆</text>
+    <rect x="46" y="298" width="264" height="95" rx="11" class="card"/>
+    <text x="62" y="328" class="card-title">应用提供可信身份</text>
+    <text x="62" y="353" class="detail">按用户或组织设定范围</text>
+    <text x="62" y="374" class="detail">应用决定读取和写入策略</text>
+    <rect x="368" y="298" width="264" height="95" rx="11" class="card"/>
+    <text x="384" y="328" class="card-title">LangGraph Store</text>
+    <text x="384" y="353" class="detail">namespace + key → JSON</text>
+    <text x="384" y="374" class="detail">可按键、条件或语义查询</text>
+    <rect x="690" y="298" width="264" height="95" rx="11" class="card"/>
+    <text x="706" y="328" class="card-title">Agent 使用相关记忆</text>
+    <text x="706" y="353" class="detail">按范围读取偏好或事实</text>
+    <text x="706" y="374" class="detail">可在本轮或后台更新</text>
+    <path d="M 310 352 H 365" class="connector"/>
+    <path d="M 358 347 L 366 352 L 358 357 Z" fill="#4b627b"/>
+    <text x="339" y="340" class="edge" text-anchor="middle">定位范围</text>
+    <path d="M 632 352 H 687" class="connector"/>
+    <path d="M 680 347 L 688 352 L 680 357 Z" fill="#4b627b"/>
+    <text x="661" y="340" class="edge" text-anchor="middle">读取条目</text>
+  </g>
+
+  <text x="46" y="441" class="detail">内存后端适合本地验证。跨进程持久化需要持久后端，语义检索需要配置 embedding。</text>
+</svg>
