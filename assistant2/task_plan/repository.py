@@ -11,7 +11,7 @@ from typing import Literal, TypeVar
 
 from pydantic import ValidationError
 
-from common.contracts import PlanRef
+from common.contracts import AgentRef, PlanRef
 from task_plan.contracts import PatchSubmission, PlanningScope, Task, TaskPlan
 from task_plan.validation import apply_patch
 
@@ -183,6 +183,22 @@ class SqliteTaskPlanRepository:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
                 return None
             return _receipt(conn, key)
+
+        return self._read(lookup)
+
+    def find_published_ref(self, principal_id: str, request_id: str, agent_ref: AgentRef) -> PlanRef | None:
+        """按原提交回执找已发布版本，供已核对会话归属的请求恢复。"""
+        def lookup(conn: sqlite3.Connection) -> PlanRef | None:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='submissions'").fetchone():
+                return None
+            row = conn.execute(
+                "SELECT s.task_id, s.version FROM submissions s JOIN tasks t ON t.task_id = s.task_id "
+                "WHERE s.principal_id = ? AND s.request_id = ? AND s.kind = 'create' "
+                "AND t.principal_id = s.principal_id AND t.request_id = s.request_id "
+                "AND t.agent_id = ? AND t.agent_version = ?",
+                (principal_id, request_id, agent_ref.agent_id, agent_ref.version),
+            ).fetchone()
+            return None if row is None else PlanRef(row["task_id"], row["version"])
 
         return self._read(lookup)
 

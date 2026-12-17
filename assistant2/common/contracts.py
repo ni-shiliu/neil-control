@@ -47,6 +47,12 @@ class WorkOrder:
 
 
 @dataclass(frozen=True)
+class RunApproval:
+    approval_id: str
+    decision: Literal["approve", "reject"]
+
+
+@dataclass(frozen=True)
 class OutgoingResponse:
     """携带规划结果与可选的执行结果，沿调用链逐层上行。"""
 
@@ -58,3 +64,4 @@ class OutgoingResponse:
     execution_reason: str | None = None
     # 有执行记录时，供编排核对本次运行的关联标识。
     run_id: str | None = None
+    memory_notice: str | None = None

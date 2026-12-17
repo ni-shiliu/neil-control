@@ -1,7 +1,7 @@
 import pytest
 
 from agents.definition import ModelConfig
-from agents.model_config import parse_model_config, resolve_api_key
+from agents.model_config import MissingModelApiKeyError, parse_model_config, resolve_api_key
 
 
 LOCATION = "agents.json.agents.cli-assistant.v1.model_config"
@@ -53,5 +53,5 @@ def test_a_missing_or_blank_api_key_names_the_variable(monkeypatch, api_key):
     else:
         monkeypatch.setenv("CUSTOM_MODEL_KEY", api_key)
 
-    with pytest.raises(RuntimeError, match="CUSTOM_MODEL_KEY"):
+    with pytest.raises(MissingModelApiKeyError, match="CUSTOM_MODEL_KEY"):
         resolve_api_key(ModelConfig(api_key_env="CUSTOM_MODEL_KEY"))

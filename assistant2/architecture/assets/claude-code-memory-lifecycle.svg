@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="566" viewBox="0 0 1040 566" role="img" aria-labelledby="title desc" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
+  <title id="title">Claude Code 的压缩、清空与删除</title>
+  <desc id="desc">上半部分描述压缩会话、重新加载和压缩失败后的恢复。下半部分分别描述清空对话、编辑自动记忆和删除项目状态。</desc>
+  <defs>
+    <style>
+      .title { font-size: 29px; font-weight: 700; fill: #172e45; }
+      .heading { font-size: 18px; font-weight: 700; fill: #244059; }
+      .label { font-size: 17px; font-weight: 700; fill: #172e45; }
+      .detail { font-size: 14px; fill: #374e66; }
+      .action { font-size: 13px; fill: #70492d; }
+      .card { fill: #fff; stroke: #bacddf; }
+      .alert { fill: #fffbf5; stroke: #dec29e; }
+      .arrow { fill: none; stroke: #496680; stroke-width: 1.65; }
+      .error { fill: none; stroke: #a16b42; stroke-width: 1.65; stroke-dasharray: 5 3; }
+    </style>
+  </defs>
+  <rect width="1040" height="566" rx="20" fill="#f7f9fc"/>
+  <text x="38" y="51" class="title">Claude Code 的压缩、清空与删除</text>
+
+  <rect x="36" y="76" width="968" height="278" rx="15" fill="#e9f1f9" stroke="#c9d9e9"/>
+  <text x="55" y="109" class="heading">压缩当前会话</text>
+
+  <rect x="55" y="125" width="270" height="99" rx="10" class="card"/>
+  <text x="73" y="155" class="label">触发压缩</text>
+  <text x="73" y="180" class="detail">达到阈值、满足空闲压缩条件</text>
+  <text x="73" y="201" class="detail">或手动执行 /compact</text>
+  <path d="M331 175 H371" class="arrow"/>
+  <path d="M371 171 L379 175 L371 179 Z" fill="#496680"/>
+
+  <rect x="385" y="125" width="270" height="99" rx="10" class="card"/>
+  <text x="403" y="155" class="label">摘要与重载</text>
+  <text x="403" y="180" class="detail">较早对话由摘要承接</text>
+  <text x="403" y="201" class="detail">重载根指令、无路径限制规则及记忆</text>
+  <path d="M661 175 H701" class="arrow"/>
+  <path d="M701 171 L709 175 L701 179 Z" fill="#496680"/>
+
+  <rect x="715" y="125" width="270" height="99" rx="10" class="card"/>
+  <text x="733" y="155" class="label">继续同一个会话</text>
+  <text x="733" y="180" class="detail">目录规则与记忆详情按需读取</text>
+  <text x="733" y="201" class="detail">再次接近上限可再次压缩</text>
+
+  <path d="M520 224 V258" class="error"/>
+  <path d="M516 258 L520 265 L524 258 Z" fill="#a16b42"/>
+  <text x="358" y="247" class="action">消息轮次不足</text>
+  <path d="M848 224 V244 H664 V258" class="error"/>
+  <path d="M660 258 L664 265 L668 258 Z" fill="#a16b42"/>
+  <text x="729" y="263" class="action">窗口反复被填满</text>
+
+  <rect x="275" y="269" width="688" height="65" rx="9" class="alert"/>
+  <text x="293" y="296" class="label">检查 /context，缩小输入或工具输出</text>
+  <text x="293" y="319" class="detail">可聚焦摘要或交给独立子 Agent。旧历史用不到时，可以开启新会话。</text>
+
+  <rect x="36" y="374" width="968" height="156" rx="15" fill="#eaf3ee" stroke="#c3ddcf"/>
+  <text x="55" y="407" class="heading">按需要选择清理范围</text>
+
+  <rect x="55" y="422" width="294" height="85" rx="10" class="card"/>
+  <text x="71" y="451" class="label">/clear</text>
+  <text x="71" y="476" class="detail">开启新会话，已保存的会话可续接</text>
+  <text x="71" y="495" class="detail">新会话重新加载适用规则与记忆</text>
+
+  <rect x="373" y="422" width="294" height="85" rx="10" class="card"/>
+  <text x="389" y="451" class="label">/memory</text>
+  <text x="389" y="476" class="detail">打开目录，编辑笔记和索引</text>
+  <text x="389" y="495" class="detail">后续从磁盘加载调整后的条目</text>
+
+  <rect x="691" y="422" width="294" height="85" rx="10" class="card"/>
+  <text x="707" y="451" class="label">claude purge</text>
+  <text x="707" y="476" class="detail">预览并确认删除项目的本地状态</text>
+  <text x="707" y="495" class="detail">以实际删除清单为准</text>
+</svg>

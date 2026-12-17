@@ -1,6 +1,7 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import UTC, datetime
+import sqlite3
 from threading import Barrier, Event
 
 import pytest
@@ -51,6 +52,37 @@ def harness_response(request, *, status="completed", reply="周报正文", reaso
     )
 
 
+def test_approval_batch_claim_is_atomic_and_updates_original_receipt(published_request):
+    from orchestration.app import lookup_execution_receipt
+    from orchestration.checkpoints import claim_approval, execution_thread_id, finish_approval, read_approval
+    from orchestration.contracts import RunResult
+
+    request, repository, db_path = published_request
+    receive = entry(repository, db_path, lambda req: harness_response(req, status="waiting", reason="等待审批"))
+    waiting = receive(request)
+    key = execution_thread_id(request.principal_id, request.request_id, request.planning)
+    barrier = Barrier(2)
+
+    def claim():
+        barrier.wait(timeout=5)
+        return claim_approval(db_path, key, "approval-1", previous_id=None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(claim) for _ in range(2)]
+        assert sorted(future.result(timeout=10) for future in futures) == [False, True]
+    assert read_approval(db_path, key).result is None
+    assert not claim_approval(db_path, key, "approval-2", previous_id="approval-1")
+    result = RunResult(waiting.run_id, "completed", output="原执行结果")
+    finish_approval(db_path, key, "approval-1", result)
+    finish_approval(db_path, key, "approval-1", RunResult(waiting.run_id, "failed"))
+    assert read_approval(db_path, key).result == result
+    assert not claim_approval(db_path, key, "approval-1", previous_id="approval-1")
+    assert not claim_approval(db_path, key, "approval-2", previous_id="approval-1")
+    response = lookup_execution_receipt(principal_id=request.principal_id, request_id=request.request_id,
+                                        plan_ref=request.planning, db_path=db_path)
+    assert receive(request) == response and response.reply == "原执行结果" and response.run_id == waiting.run_id
+
+
 def test_archived_plan_version_and_principal_are_checked(published_request):
     request, repository, db_path = published_request
     patch = PatchSubmission(principal_id=request.principal_id, request_id="patch-001", patch={
@@ -89,6 +121,8 @@ def test_archived_plan_version_and_principal_are_checked(published_request):
 
 @pytest.mark.parametrize("status", ["completed", "failed", "waiting"])
 def test_terminal_response_replays_after_reopen(published_request, status):
+    from orchestration.app import lookup_execution_receipt
+
     request, repository, db_path = published_request
     orders = []
 
@@ -104,6 +138,8 @@ def test_terminal_response_replays_after_reopen(published_request, status):
     assert original.run_id == order.run_id
     assert original.execution_status == status
     assert replay == original
+    assert lookup_execution_receipt(principal_id=request.principal_id, request_id=request.request_id,
+                                    plan_ref=request.planning, db_path=db_path, settled_only=True) == original
 
 
 def test_concurrent_submission_dispatches_once(published_request):
@@ -190,6 +226,76 @@ def test_claim_without_checkpoint_returns_waiting_without_run_id(published_reque
     assert pending.planning == request.planning
     assert pending.execution_status == "waiting"
     assert pending.run_id is None
+
+
+def test_receipt_lookup_never_claims_or_dispatches(published_request, monkeypatch):
+    from orchestration import app
+
+    request, repository, db_path = published_request
+    args = dict(principal_id=request.principal_id, request_id=request.request_id, plan_ref=request.planning, db_path=db_path)
+    assert app.lookup_execution_receipt(**args) is None
+    assert not db_path.parent.exists()
+    db_path.parent.mkdir()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE unrelated (item TEXT)")
+    before = db_path.read_bytes()
+    assert app.lookup_execution_receipt(**args) is None
+    assert db_path.read_bytes() == before
+
+    original = entry(repository, db_path, harness_response)(request)
+
+    def unexpected(*_):
+        pytest.fail("只读查询不能取得派发权或构建执行图")
+
+    monkeypatch.setattr(app, "claim_execution", unexpected)
+    monkeypatch.setattr(app, "build_execution_graph", unexpected)
+    before = db_path.read_bytes()
+    assert app.lookup_execution_receipt(**args) == original
+    assert app.lookup_execution_receipt(**(args | {"principal_id": "other"})) is None
+    assert app.lookup_execution_receipt(**(args | {"request_id": "other"})) is None
+    assert db_path.read_bytes() == before
+
+
+def test_lookup_preserves_unknown_run_and_original_version(published_request):
+    from orchestration.app import lookup_execution_receipt
+    from orchestration.checkpoints import claim_execution, execution_thread_id, open_checkpoints
+
+    request, repository, db_path = published_request
+    ref = request.planning
+    patch = PatchSubmission(principal_id=request.principal_id, request_id="patch", patch={
+        "task_id": ref.task_id, "base_version": 1,
+        "operations": ({"kind": "set_acceptance_criteria", "criteria": ("新版本",)},),
+    })
+    v2 = repository.publish_patch(SubmissionKey(request.principal_id, "patch", "patch", "repair"), patch, scope=PlanningScope())
+    assert repository.find_published_ref(request.principal_id, request.request_id, request.agent_ref) == ref
+
+    started = []
+
+    def crash(incoming):
+        started.append(incoming.work_order.run_id)
+        raise RuntimeError("模拟未收口")
+
+    with pytest.raises(RuntimeError, match="未收口"):
+        entry(repository, db_path, crash)(request)
+
+    def lookup(plan_ref, request_id=request.request_id, **kwargs):
+        return lookup_execution_receipt(principal_id=request.principal_id, request_id=request_id, plan_ref=plan_ref,
+                                        db_path=db_path, **kwargs)
+
+    waiting = lookup(ref)
+    assert waiting.planning == ref and waiting.run_id == started[0] and waiting.execution_status == "waiting"
+    assert lookup(ref, settled_only=True) is None
+    assert lookup(v2.plan.ref) is None
+    assert len(started) == 1
+    with open_checkpoints(db_path) as saver:
+        interrupted = saver.get_tuple({"configurable": {
+            "thread_id": execution_thread_id(request.principal_id, request.request_id, ref),
+        }})
+        saver.put_writes(interrupted.config, [("status", "completed")], task_id="unsaved-acceptance")
+        claim_execution(saver.conn, execution_thread_id(request.principal_id, "claim-only", ref), request.payload.text)
+    assert lookup(ref) == waiting
+    assert lookup(ref, settled_only=True) is None
+    assert lookup(ref, "claim-only").run_id is None
 
 
 def test_invalid_plan_input_does_not_create_database(published_request):

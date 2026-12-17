@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="465" viewBox="0 0 1000 465" role="img" aria-labelledby="title desc" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
+  <title id="title">Claude Code 的记忆链路</title>
+  <desc id="desc">同一会话按 ID 读取记录并恢复上下文，过长时用摘要压缩。项目规则与自动记忆在会话启动时加载，主题文件按需读取并更新。</desc>
+  <defs>
+    <style>
+      .title { font-size: 30px; font-weight: 700; fill: #172e45; }
+      .lane-title { font-size: 18px; font-weight: 700; fill: #244059; }
+      .card-title { font-size: 18px; font-weight: 700; fill: #172e45; }
+      .detail { font-size: 14px; fill: #374e66; }
+      .edge { font-size: 11px; fill: #374e66; }
+      .session { fill: #e9f1f9; stroke: #c9d9e9; }
+      .memory { fill: #eaf3ee; stroke: #c3ddcf; }
+      .card { fill: #fff; stroke: #c5d2df; }
+      .connector { stroke: #4b627b; stroke-width: 1.6; }
+    </style>
+  </defs>
+  <rect width="1000" height="465" rx="20" fill="#f7f9fc"/>
+  <text x="35" y="47" class="title">Claude Code 的记忆链路</text>
+
+  <g>
+    <rect x="27" y="74" width="946" height="160" rx="17" class="session"/>
+    <text x="46" y="104" class="lane-title">会话续接</text>
+    <rect x="46" y="121" width="264" height="95" rx="11" class="card"/>
+    <text x="62" y="151" class="card-title">本地会话记录</text>
+    <text x="62" y="176" class="detail">按 session ID 区分</text>
+    <text x="62" y="197" class="detail">用户消息、回复和工具交互</text>
+    <rect x="368" y="121" width="264" height="95" rx="11" class="card"/>
+    <text x="384" y="151" class="card-title">接续原会话</text>
+    <text x="384" y="176" class="detail">continue 或 resume</text>
+    <text x="384" y="197" class="detail">重用该会话的历史</text>
+    <rect x="690" y="121" width="264" height="95" rx="11" class="card"/>
+    <text x="706" y="151" class="card-title">本轮模型上下文</text>
+    <text x="706" y="176" class="detail">窗口接近上限时</text>
+    <text x="706" y="197" class="detail">自动压缩或手动 /compact</text>
+    <path d="M 310 175 H 365" class="connector"/>
+    <path d="M 358 170 L 366 175 L 358 180 Z" fill="#4b627b"/>
+    <text x="339" y="163" class="edge" text-anchor="middle">读取历史</text>
+    <path d="M 632 175 H 687" class="connector"/>
+    <path d="M 680 170 L 688 175 L 680 180 Z" fill="#4b627b"/>
+    <text x="661" y="163" class="edge" text-anchor="middle">继续对话</text>
+  </g>
+
+  <g>
+    <rect x="27" y="251" width="946" height="160" rx="17" class="memory"/>
+    <text x="46" y="281" class="lane-title">跨会话记忆</text>
+    <rect x="46" y="298" width="264" height="95" rx="11" class="card"/>
+    <text x="62" y="328" class="card-title">规则与自动记忆</text>
+    <text x="62" y="353" class="detail">CLAUDE.md 保存规则</text>
+    <text x="62" y="374" class="detail">Auto Memory 保存经验</text>
+    <rect x="368" y="298" width="264" height="95" rx="11" class="card"/>
+    <text x="384" y="328" class="card-title">会话启动</text>
+    <text x="384" y="353" class="detail">加载规则和 MEMORY.md 索引</text>
+    <text x="384" y="374" class="detail">索引最多 200 行或 25 KB</text>
+    <rect x="690" y="298" width="264" height="95" rx="11" class="card"/>
+    <text x="706" y="328" class="card-title">按需读取主题文件</text>
+    <text x="706" y="353" class="detail">遇到相关问题再打开详情</text>
+    <text x="706" y="374" class="detail">可在会话内保存或更新</text>
+    <path d="M 310 352 H 365" class="connector"/>
+    <path d="M 358 347 L 366 352 L 358 357 Z" fill="#4b627b"/>
+    <text x="339" y="340" class="edge" text-anchor="middle">启动加载</text>
+    <path d="M 632 352 H 687" class="connector"/>
+    <path d="M 680 347 L 688 352 L 680 357 Z" fill="#4b627b"/>
+    <text x="661" y="340" class="edge" text-anchor="middle">按需读取</text>
+  </g>
+
+  <text x="46" y="441" class="detail">自动记忆按仓库存在本机，同一仓库的工作树共享。可以用 /memory 查看或调整。</text>
+</svg>

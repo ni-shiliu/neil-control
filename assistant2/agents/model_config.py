@@ -12,6 +12,14 @@ CALL_PARAMETERS = frozenset({
 PARAMETER_ALIASES = (("max_tokens", "max_completion_tokens"), ("timeout", "request_timeout"))
 
 
+class MissingModelApiKeyError(RuntimeError):
+    """开始初始化客户端时，配置指定的密钥为空。"""
+
+
+class ModelClientConfigurationError(ValueError):
+    """模型客户端无法接受登记的配置。"""
+
+
 def parse_model_config(value: object, *, location: str) -> ModelConfig:
     """校验嵌套模型配置，省略的字段使用 ModelConfig 的默认值。"""
     if not isinstance(value, dict):
@@ -47,5 +55,5 @@ def resolve_api_key(config: ModelConfig) -> str:
     """按配置指定的变量名读取接口密钥，没有设置时报错并写明变量名。"""
     api_key = os.environ.get(config.api_key_env, "").strip()
     if not api_key:
-        raise RuntimeError(f"未配置模型密钥：请设置环境变量 {config.api_key_env}")
+        raise MissingModelApiKeyError(f"未配置模型密钥：请设置环境变量 {config.api_key_env}")
     return api_key
