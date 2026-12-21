@@ -8,7 +8,8 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 
 from agents.catalog import AgentCatalog
-from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef
+from agents.environment import ShellAccess
+from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef, SHELL_CAPABILITY
 from perception.inputs import IncomingRequest
 
 from .contracts import PlanningScope, ScopeItem, ScopeResolver
@@ -30,13 +31,20 @@ def resolve_db_path(db_path: Path | None = None) -> Path:
     return DEFAULT_DB_PATH
 
 
-def _catalog_scope(catalog: AgentCatalog) -> ScopeResolver:
+def _catalog_scope(catalog: AgentCatalog, shell_access: ShellAccess) -> ScopeResolver:
     def resolve(_: str, agent_ref: AgentRef) -> PlanningScope:
         # 首版未接入资料源，用户材料内联在请求原文；能力取自已登记的 Agent 版本。
         definition = catalog.get(agent_ref)
         capabilities = tuple(
-            ScopeItem(id=capability, description=capability) for capability in definition.capabilities
+            ScopeItem(id=capability, description=capability)
+            for capability in definition.capabilities
+            if capability != SHELL_CAPABILITY or shell_access is ShellAccess.AUTO
         )
+        if shell_access is ShellAccess.CONFIRM:
+            capabilities += (ScopeItem(
+                id=SHELL_CAPABILITY,
+                description="执行层具备 Shell 工具。发起调用会暂停并等待用户审批，规划可先发布。",
+            ),)
         return PlanningScope(sources=(), capabilities=capabilities)
 
     return resolve
@@ -47,6 +55,7 @@ def configure_task_entry(
     catalog: AgentCatalog,
     make_model: Callable[[AgentRef], BaseChatModel],
     db_path: Path | None = None,
+    shell_access: ShellAccess = ShellAccess.OFF,
     resolve_scope: ScopeResolver | None = None,
     memory_context: MemoryContext | None = None,
     usage_for_request: UsageForRequest | None = None,
@@ -63,7 +72,7 @@ def configure_task_entry(
     repository = SqliteTaskPlanRepository(resolve_db_path(db_path))
     # 编排接收函数在装配时获取仓储，实际交接时只接收已规划请求。
     receive_plan = make_plan_receiver(repository) if make_plan_receiver is not None else None
-    scope_resolver = resolve_scope if resolve_scope is not None else _catalog_scope(catalog)
+    scope_resolver = resolve_scope if resolve_scope is not None else _catalog_scope(catalog, shell_access)
     # 每个已绑定版本各自缓存规划入口，模型客户端只按版本取用一次。
     entries: dict[AgentRef, Runnable] = {}
 

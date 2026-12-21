@@ -12,6 +12,10 @@ if TYPE_CHECKING:
 
 
 PlanVersion = Annotated[int, Field(strict=True, gt=0)]
+SHELL_CAPABILITY = "execute"
+ExecutionStatus = Literal["completed", "waiting", "failed", "rejected", "not_executed"]
+TERMINAL_EXECUTION_STATUSES = frozenset(("completed", "failed", "rejected", "not_executed"))
+EXECUTION_STATUSES = TERMINAL_EXECUTION_STATUSES | {"waiting"}
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,7 @@ class WorkOrder:
     inputs: tuple[tuple[str, str], ...]
     plan: str
     acceptance_criteria: tuple[str, ...]
+    required_capabilities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,7 +65,7 @@ class OutgoingResponse:
     planning: PlanRef | NeedsInput | None = None
     task_plan: "TaskPlan | None" = None
     reply: str | None = None
-    execution_status: Literal["completed", "waiting", "failed"] | None = None
+    execution_status: ExecutionStatus | None = None
     execution_reason: str | None = None
     # 有执行记录时，供编排核对本次运行的关联标识。
     run_id: str | None = None

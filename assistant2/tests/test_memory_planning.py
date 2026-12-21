@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -11,6 +12,7 @@ from pydantic import PrivateAttr
 
 from agents.decision import RequestDecision
 from agents.definitions import load_agents
+from agents.environment import ShellAccess
 from common.contracts import NeedsInput, OutgoingResponse
 from memory.checkpoints import open_memory_checkpoints
 from memory.context import ContextBudgetError, ContextService, ModelBudget
@@ -115,6 +117,26 @@ def planning(tmp_path, agent_settings):
 def run_turn(runtime, request, submit, get_receipt=unexpected):
     return runtime.handle_turn(request, decide=lambda *_: RequestDecision(kind="plan"), submit=submit,
                                get_receipt=get_receipt, system_prompt="已绑定 Agent 提示")
+
+
+@pytest.mark.parametrize("mode", [ShellAccess.OFF, ShellAccess.CONFIRM])
+def test_shell_plan_scope_follows_execution_mode(planning, mode):
+    *_, request, _, plan_db, _, catalog = planning
+    model = PlannerModel(messages=iter(()))
+    decision = deepcopy(PLAN)
+    decision["draft"]["nodes"][0]["capabilities"] = ["execute"]
+    model._results.extend([decision, decision])
+    receive = configure_task_entry(catalog=catalog, make_model=lambda _: model, db_path=plan_db,
+                                   shell_access=mode)
+    incoming = request("shell-scope", text="执行给定的 Shell 命令")
+    if mode is ShellAccess.CONFIRM:
+        response = receive(incoming)
+        assert response.task_plan.nodes[0].capabilities == ("execute",)
+        assert '"capabilities":[{"id":"execute"' in model._inputs[0][0].text
+    else:
+        with pytest.raises(PlanValidationError, match="未授权能力"):
+            receive(incoming)
+        assert '"capabilities":[]' in model._inputs[0][0].text and not plan_db.exists()
 
 
 def test_planner_reads_bounded_context_and_keeps_request_text(planning):

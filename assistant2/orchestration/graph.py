@@ -8,7 +8,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from pydantic import TypeAdapter
 
-from common.contracts import OutgoingResponse, PlanRef
+from common.contracts import EXECUTION_STATUSES, ExecutionStatus, OutgoingResponse, PlanRef
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import Task, TaskPlan
 
@@ -25,7 +25,7 @@ class ExecutionInput(TypedDict):
 class ExecutionOutput(TypedDict):
     plan_ref: PlanRef
     run_id: str | None
-    status: Literal["completed", "waiting", "failed"]
+    status: ExecutionStatus
     reason: str | None
     reply: str | None
 
@@ -60,7 +60,7 @@ def _accept_result(state: ExecutionState) -> dict[str, object]:
         return {"status": result.status, "reason": result.reason, "reply": None}
     if not result.output or not result.output.strip():
         return {"status": "failed", "reason": "执行结果缺少有效正文。", "reply": None}
-    return {"status": "completed", "reason": "自由文本验收条件尚未独立核验。", "reply": result.output}
+    return {"status": "completed", "reason": result.reason or "自由文本验收条件尚未独立核验。", "reply": result.output}
 
 
 def build_execution_graph(
@@ -80,7 +80,7 @@ def build_execution_graph(
             reason = "执行结果的计划引用不匹配。"
         elif response.run_id != order.run_id:
             reason = "执行结果的 Run 标识不匹配。"
-        elif status not in ("completed", "waiting", "failed"):
+        elif status not in EXECUTION_STATUSES:
             reason = "执行结果缺少有效状态。"
         else:
             return {"run_result": RunResult(order.run_id, status, output=response.reply, reason=response.execution_reason)}

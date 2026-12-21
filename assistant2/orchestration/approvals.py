@@ -7,7 +7,9 @@ from typing import Literal
 
 from pydantic import TypeAdapter
 
-from common.contracts import AgentRef, OutgoingResponse, PlanRef, RunApproval, WorkOrder
+from common.contracts import (
+    EXECUTION_STATUSES, TERMINAL_EXECUTION_STATUSES, AgentRef, OutgoingResponse, PlanRef, RunApproval, WorkOrder,
+)
 from perception.inputs import IncomingRequest
 
 from .checkpoints import (
@@ -32,7 +34,7 @@ class ApprovalRun:
 
     def verify_result(self, response: OutgoingResponse) -> RunResult:
         if (response.request_id != self.request.request_id or response.planning != self.request.planning
-                or response.run_id != self.run_id or response.execution_status not in {"completed", "waiting", "failed"}):
+                or response.run_id != self.run_id or response.execution_status not in EXECUTION_STATUSES):
             raise ValueError("审批回执与原 Run 不匹配。")
         return RunResult(self.run_id, response.execution_status, response.reply, response.execution_reason)
 
@@ -61,7 +63,7 @@ def load_approval_run(path: Path, *, principal_id: str, thread_id: str, request_
     state = saved.checkpoint["channel_values"]
     if "work_order" not in state:
         return None
-    if state.get("status") in {"completed", "failed"}:
+    if state.get("status") in TERMINAL_EXECUTION_STATUSES:
         return None
     original = state["request"]
     order = _order_adapter.validate_python(state["work_order"])

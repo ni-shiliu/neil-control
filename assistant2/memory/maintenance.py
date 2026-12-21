@@ -13,6 +13,8 @@ from typing import Literal
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from common.contracts import TERMINAL_EXECUTION_STATUSES
+
 from .checkpoints import _checkpoint_write_lock, execution_checkpoint_key
 from .context import BudgetDiagnostics, CompactResult
 from .notes import _PROJECT_GENERATION, _deleted_revision, _project_generation, _read_topic, _replace_file, NoteStore
@@ -115,7 +117,7 @@ class MemoryMaintenance:
                              ).fetchall() if _has_table(conn, "turns") else ()
         unresolved = any(
             row["state"] != "complete" or row["execution_status"] == "waiting"
-            or (row["run_id"] and row["execution_status"] not in ("completed", "failed"))
+            or (row["run_id"] and row["execution_status"] not in TERMINAL_EXECUTION_STATUSES)
             for row in turns
         )
         compaction = conn.execute(

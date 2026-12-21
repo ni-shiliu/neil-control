@@ -11,7 +11,7 @@ from typing import Literal
 from unicodedata import category
 from uuid import uuid4
 
-from common.contracts import AgentRef, NeedsInput, OutgoingResponse, PlanRef
+from common.contracts import TERMINAL_EXECUTION_STATUSES, AgentRef, NeedsInput, OutgoingResponse, PlanRef
 from perception.inputs import CliPayload, IncomingRequest
 from task_plan.contracts import TaskPlan
 
@@ -320,7 +320,7 @@ class ConversationStore:
             row = self._require_claim(conn, claim)
             if row["state"] == "complete":
                 if (row["execution_status"] == "waiting" and response is not None
-                        and response.execution_status in {"failed", "completed"}):
+                        and response.execution_status in TERMINAL_EXECUTION_STATUSES):
                     self._update_approved_turn(conn, row, response)
                     return response
                 return _load_turn(row).response
@@ -335,7 +335,7 @@ class ConversationStore:
             return response
 
     def settle_approval(self, claim: TurnClaim, response: OutgoingResponse) -> None:
-        if response.execution_status not in {"failed", "completed"} or response.request_id != claim.request_id:
+        if response.execution_status not in TERMINAL_EXECUTION_STATUSES or response.request_id != claim.request_id:
             raise TurnConflictError()
         with self._write_connection() as conn, conn:
             row = self._require_claim(conn, claim)

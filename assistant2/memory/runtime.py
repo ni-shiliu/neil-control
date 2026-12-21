@@ -455,7 +455,8 @@ def open_memory_cli(*, workspace: Path, data_root: Path, settings_path: Path, ta
             if state.next or state.interrupts or not state.values:
                 return None
             return to_outgoing_response(request_id=request.request_id, plan_ref=order.plan_ref,
-                                        run_id=order.run_id, state=state.values)
+                                        run_id=order.run_id, state=state.values,
+                                        required_capabilities=order.required_capabilities)
 
         def make_plan_receiver(repository):
             receive = configure_orchestration_entry(get_task=repository.get_task, get_plan=repository.get_plan,
@@ -472,6 +473,7 @@ def open_memory_cli(*, workspace: Path, data_root: Path, settings_path: Path, ta
 
         task_receive = configure_task_entry(
             catalog=catalog, make_model=lambda _: model("planning"), db_path=task_db_path,
+            shell_access=shell_access,
             make_plan_receiver=make_plan_receiver, usage_for_request=runtime.usage_for_request,
             prepare_memory=lambda context, force: runtime.prepare_planning_context(
                 context, budget=budget_for("planning"), estimate=estimate_planning, force_shrink=force,
