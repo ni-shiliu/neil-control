@@ -1,5 +1,5 @@
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, add_notification_metadata
 from langgraph.types import Interrupt
 
 from common.contracts import PlanRef
@@ -8,7 +8,7 @@ from common.contracts import PlanRef
 PLAN_REF = PlanRef("weekly-report", 2)
 
 
-def _response_for(state):
+def _response_for(state, *, capabilities=()):
     from harness.results import to_outgoing_response
 
     return to_outgoing_response(
@@ -16,6 +16,7 @@ def _response_for(state):
         plan_ref=PLAN_REF,
         run_id="run-001",
         state=state,
+        required_capabilities=capabilities,
     )
 
 
@@ -69,6 +70,31 @@ def test_empty_interrupt_list_allows_completed_response():
 
     assert response.execution_status == "completed"
     assert response.reply == "周报正文"
+
+
+@pytest.mark.parametrize(("exit_code", "status"), [(0, "completed"), (7, "failed"), (None, "failed")])
+def test_shell_status_uses_tool_exit_code(exit_code, status):
+    response = _response_for({"messages": [
+        ToolMessage(name="execute", tool_call_id="shell", content="实际工具输出",
+                    artifact={"exit_code": exit_code}),
+        AIMessage(content="我已经执行成功。"),
+    ]}, capabilities=("execute",))
+    assert response.execution_status == status
+    assert (response.reply is not None) == (status == "completed")
+    if exit_code is not None:
+        assert str(exit_code) in response.execution_reason
+
+
+def test_shell_requires_evidence_and_rejection_uses_middleware_metadata():
+    final = AIMessage(content="命令已执行，退出码是 0。")
+    response = _response_for({"messages": [final]}, capabilities=("execute",))
+    assert response.execution_status == "not_executed" and response.reply is None
+    rejected = add_notification_metadata(
+        ToolMessage(name="execute", tool_call_id="shell", content="rejected", status="error"),
+        source="hitl_interrupt_decision", data={"decision": "reject"},
+    )
+    response = _response_for({"messages": [rejected, final]}, capabilities=("execute",))
+    assert response.execution_status == "rejected" and response.reply is None
 
 
 @pytest.mark.parametrize(

@@ -119,7 +119,7 @@ def test_archived_plan_version_and_principal_are_checked(published_request):
     )
 
 
-@pytest.mark.parametrize("status", ["completed", "failed", "waiting"])
+@pytest.mark.parametrize("status", ["completed", "failed", "waiting", "rejected", "not_executed"])
 def test_terminal_response_replays_after_reopen(published_request, status):
     from orchestration.app import lookup_execution_receipt
 

@@ -28,4 +28,5 @@ def prepare_work_order(
         inputs=(("用户原始请求", request.payload.text),),
         plan=plan.model_dump_json(),
         acceptance_criteria=plan.acceptance_criteria,
+        required_capabilities=tuple(dict.fromkeys(capability for node in plan.nodes for capability in node.capabilities)),
     )

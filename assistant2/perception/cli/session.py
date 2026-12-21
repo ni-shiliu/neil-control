@@ -47,6 +47,10 @@ def _format_response_body(response: OutgoingResponse) -> str:
             lines = (f"{plan_label} 等待处理。", response.execution_reason)
         case "failed":
             lines = (f"{plan_label} 执行失败。", response.execution_reason)
+        case "rejected":
+            lines = (f"{plan_label} Shell 审批已拒绝。", response.execution_reason)
+        case "not_executed":
+            lines = (f"{plan_label} Shell 未执行。", response.execution_reason)
         case _:
             lines = (f"{plan_label} 已准备。", response.reply)
     return "\n".join(line for line in lines if line)

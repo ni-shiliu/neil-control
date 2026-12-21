@@ -72,6 +72,7 @@ def configure_harness_entry(
                     plan_ref=order.plan_ref,
                     run_id=order.run_id,
                     state=state,
+                    required_capabilities=order.required_capabilities,
                 )
 
         return OutgoingResponse(

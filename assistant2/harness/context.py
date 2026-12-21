@@ -2,7 +2,7 @@
 
 from langchain_core.messages import HumanMessage
 
-from common.contracts import AgentRef, PlanRef, WorkOrder
+from common.contracts import AgentRef, PlanRef, SHELL_CAPABILITY, WorkOrder
 from perception.inputs import IncomingRequest
 
 
@@ -33,6 +33,9 @@ def prepare_run(request: IncomingRequest[object]) -> tuple[WorkOrder, HumanMessa
     constraints = "\n".join(f"- {constraint}" for constraint in order.constraints)
     inputs = "\n".join(f"- {name}：{value}" for name, value in order.inputs)
     criteria = "\n".join(f"- {criterion}" for criterion in order.acceptance_criteria)
+    shell_instruction = ("\n\nShell 节点需要发起 execute 工具调用。需要人工审批时，应用会在工具执行前暂停，"
+                         "调用返回后根据工具回执报告结果。"
+                         if SHELL_CAPABILITY in order.required_capabilities else "")
 
     # 保留发布计划的原始内容，一条消息携带整份工作单。
     content = (
@@ -41,6 +44,6 @@ def prepare_run(request: IncomingRequest[object]) -> tuple[WorkOrder, HumanMessa
         f"约束\n{constraints}\n\n"
         f"计划步骤\n{order.plan}\n\n"
         f"执行输入\n{inputs}\n\n"
-        f"计划整体验收条件\n{criteria}"
+        f"计划整体验收条件\n{criteria}{shell_instruction}"
     )
     return order, HumanMessage(content=content)

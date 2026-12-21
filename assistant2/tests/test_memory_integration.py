@@ -39,6 +39,7 @@ GREETING = "你好！有什么可以帮你？"
 WEEKLY_TEXT = "请按三步写本周周报。今后周报先写结论。"
 SECOND_WEEKLY_TEXT = "请再按三步写一份周报。"
 NEEDS_TEXT = "请写上周周报，但我还没给资料。"
+SHELL_TEXT = "请执行已经给定的 Shell 测试命令"
 REPORT = "周报结论：编排验收已完成。"
 
 
@@ -114,16 +115,19 @@ class _CliModel(FakeModel):
                 assert A_TEXT in text and B_TEXT not in text and "周报采用结论优先格式" in text
                 output = {"kind": "reply", "reply": "A 的周报范围是仅统计编排验收。"}
             else:
-                assert user_text in (WEEKLY_TEXT, SECOND_WEEKLY_TEXT, NEEDS_TEXT)
+                assert user_text in (WEEKLY_TEXT, SECOND_WEEKLY_TEXT, NEEDS_TEXT, SHELL_TEXT)
                 output = {"kind": "plan"}
                 if user_text == WEEKLY_TEXT:
                     output["note_candidate"] = _note()
             answer = json.dumps(output, ensure_ascii=False)
         elif self.stage == "planning":
             assert "项目规则：保留验收依据" in text
-            assert user_text in (WEEKLY_TEXT, SECOND_WEEKLY_TEXT, NEEDS_TEXT) and text.count(user_text) == 1
-            answer = json.dumps({"kind": "needs_input", "question": "请提供上周的工作记录。"}
-                                if user_text == NEEDS_TEXT else _draft(), ensure_ascii=False)
+            assert user_text in (WEEKLY_TEXT, SECOND_WEEKLY_TEXT, NEEDS_TEXT, SHELL_TEXT) and text.count(user_text) == 1
+            result = {"kind": "needs_input", "question": "请提供上周的工作记录。"} if user_text == NEEDS_TEXT else _draft()
+            if user_text == SHELL_TEXT:
+                assert '"capabilities":[{"id":"execute"' in text
+                result["draft"]["nodes"][0]["capabilities"] = ["execute"]
+            answer = json.dumps(result, ensure_ascii=False)
         elif self.stage == "execution":
             assert {"task", "execute"}.isdisjoint(self.bound_tools)
             assert "项目规则：保留验收依据" in text
@@ -622,7 +626,12 @@ def test_shell_approval_restarts_original_run(approval_cli, decision):
     done = run(f"/resume {chat.thread_id}", f"/{decision} {run_id} {approval_id}", "/pending",
                model=_unexpected_approval_model if decision == "cancel" else resumed_factory)
     assert "没有待审批" in done.out and not done.err
-    assert ("用户取消" if decision == "cancel" else "原 Run 已完成") in done.out
+    expected = {
+        "approve": ("执行完成", "已核对 Shell 工具回执，退出码为 0。", "completed"),
+        "reject": ("Shell 审批已拒绝", "被拒绝的命令未执行", "rejected"),
+        "cancel": ("执行失败", "用户取消", "failed"),
+    }[decision]
+    assert all(term in done.out for term in expected[:2])
     assert sorted(calls) == sorted(commands if decision == "approve" else [])
     if decision == "approve":
         assert sorted(marker.read_text().splitlines()) == sorted(commands)
@@ -632,7 +641,7 @@ def test_shell_approval_restarts_original_run(approval_cli, decision):
     assert "没有此待审批 Run" in replay.err
     turn, = ConversationStore(directory).read(scope, chat.thread_id).turns
     assert turn.response.run_id == run_id and turn.response.planning.version == 1
-    assert turn.response.execution_status == ("failed" if decision == "cancel" else "completed")
+    assert turn.response.execution_status == expected[2]
     if decision != "cancel":
         resumed, = resumed_models
         messages = resumed.first_messages
@@ -668,11 +677,26 @@ def test_shell_approval_keeps_two_runs_and_later_batches_separate(approval_cli):
     assert calls == ["echo A"]
     turns = ConversationStore(directory).read(scope, chat.thread_id).turns
     assert [(turn.response.run_id, turn.response.execution_status) for turn in turns] == [
-        (run_a, "completed"), (run_b, "waiting"),
+        (run_a, "rejected"), (run_b, "waiting"),
     ]
 
 
-def test_shell_approval_recovers_after_result_commit_is_interrupted(approval_cli, monkeypatch):
+def test_cli_shell_required_without_tool_call_persists_not_executed(approval_cli):
+    locations, directory, scope, calls, _, marker, factory, run = approval_cli
+    output = run(SHELL_TEXT, "/pending", model=factory(AIMessage(content="命令执行成功，退出码 0。")))
+    assert not output.err and "Shell 未执行" in output.out and "没有待审批" in output.out
+    assert "执行成功" not in output.out and not calls and not marker.exists()
+    chat, = directory.list(scope)
+    (turn,) = ConversationStore(directory).read(scope, chat.thread_id).turns
+    assert turn.response.execution_status == "not_executed"
+    replay = run(f"/resume {chat.thread_id}", "/history 1", model=_unexpected_approval_model)
+    assert "Shell 未执行" in replay.out
+    with closing(sqlite3.connect(locations["orchestration_db_path"])) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM orchestration_executions").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_shell_approval_recovers_after_result_commit_is_interrupted(approval_cli, monkeypatch, decision):
     locations, directory, scope, calls, _, _, factory, run = approval_cli
     from orchestration import approvals
 
@@ -685,14 +709,16 @@ def test_shell_approval_recovers_after_result_commit_is_interrupted(approval_cli
 
     with monkeypatch.context() as patch:
         patch.setattr(approvals, "finish_approval", interrupted)
-        failed = run(f"/resume {chat.thread_id}", f"/approve {run_id} {approval_id}",
+        failed = run(f"/resume {chat.thread_id}", f"/{decision} {run_id} {approval_id}",
                      model=factory(AIMessage(content="原 Run 已完成")))
-    assert "模拟审批回执提交中断" in failed.err and calls == ["echo A"]
+    expected = ["echo A"] if decision == "approve" else []
+    assert "模拟审批回执提交中断" in failed.err and calls == expected
     replay = run(f"/resume {chat.thread_id}", "/pending", f"/approve {run_id} {approval_id}", model=factory())
     assert "没有待审批" in replay.out and "没有此待审批 Run" in replay.err
-    assert calls == ["echo A"]
+    assert calls == expected
     turn, = ConversationStore(directory).read(scope, chat.thread_id).turns
-    assert turn.response.reply == "原 Run 已完成" and turn.response.run_id == run_id
+    assert turn.response.run_id == run_id
+    assert turn.response.execution_status == ("completed" if decision == "approve" else "rejected")
     with closing(sqlite3.connect(locations["orchestration_db_path"])) as conn:
         assert conn.execute("SELECT COUNT(*) FROM orchestration_executions").fetchone() == (1,)
 
